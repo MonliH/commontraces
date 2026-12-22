@@ -3554,7 +3554,7 @@ def resolve(target: str, include_sub: bool = False) -> str:
 
 def default_name(path: str) -> str:
     base = path.rpartition("#")[2] if "#" in path else os.path.splitext(os.path.basename(path))[0]
-    if os.path.basename(path) == "store.db":  # Cursor CLI: the chat's folder names it
+    if os.path.basename(path) in ("store.db", "conversation.jsonl"):  # Cursor CLI, gptme: the folder names it
         base = os.path.basename(os.path.dirname(path))
     return re.sub(r"[^\w.-]", "_", base.replace(".cleaned", ""))[:40]
 

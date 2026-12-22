@@ -112,6 +112,13 @@ def test_gptme_session_folder(tmp_path):
         (d / "config.toml").write_text(f'[chat]\n{line}\n')
         assert ct.session_folder(str(log)) == "/home/jane/work/acme", line
 
+def test_gptme_default_name_per_session(tmp_path):
+    # every gptme log is named conversation.jsonl; the cleaned/review/images paths must not collide
+    a = tmp_path / "2026-01-01-cool-robot" / "conversation.jsonl"
+    b = tmp_path / "2026-01-02-happy-cat" / "conversation.jsonl"
+    assert ct.default_name(str(a)) == "2026-01-01-cool-robot"
+    assert ct.default_name(str(a)) != ct.default_name(str(b))
+
 def test_gemini_and_openai():
     g = {"messages":[{"type":"user","content":"q"},{"type":"gemini","content":"a","model":"gemini-x","toolCalls":[{"id":"1","name":"ls","args":{},"result":[{"functionResponse":{"response":{"output":"f"}}}]}]}]}
     h, model, msgs = ct.detect_and_convert(json.dumps(g))
