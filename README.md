@@ -233,4 +233,4 @@ If you see a secret or someone's personal details in a published trace, flag it 
 
 ## License
 
-MIT for the code. Everything published on the site is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
+The code is under the [MIT + NO CLAUDE License](LICENSE) (MITNC-1.0): MIT terms for everyone except Anthropic. It is source-available, not open source as the OSI defines it. Versions released before this change stay under MIT. Everything published on the site is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).

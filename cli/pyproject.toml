@@ -7,7 +7,7 @@ name = "commontraces"
 dynamic = ["version"]  # __version__ in commontraces.py
 description = "Clean your coding-agent sessions on your own machine and share them on commontraces.org."
 readme = "README.md"
-license = "MIT"
+license = "LicenseRef-MITNC-1.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 dependencies = []  # the standard library only
