@@ -297,6 +297,99 @@ class Redactor:
                 changed = True
         return _put_back(rows, texts) if changed else text
 
+    @staticmethod
+    def identity_rx(value: str):
+        """Case-insensitive match on non-letter boundaries, so a username or full name
+        is caught inside filenames, domains and subdomains (e.g. `jane_notes.txt`,
+        `app.janedoe.dev`) without cutting into ordinary words."""
+        parts = value.split()
+        core = r"[._\-\s]+".join(re.escape(p) for p in parts) if len(parts) > 1 else re.escape(value)
+        return re.compile(r"(?:(?<![A-Za-z])|(?<=\\[nrt]))" + core + r"(?![A-Za-z])", re.IGNORECASE)
+
+    def apply_identity(self, text: str, identity: list[tuple[str, str]] | None = None) -> str:
+        """Redact the local user's own OS/git identity wherever it appears in trace text,
+        including inside filenames, subdomains and personal domains."""
+        items = local_identity() if identity is None else identity
+        skip = {n.lower() for n in structural_names(text)} | NOT_PEOPLE
+        todo = sorted({(v.strip(), label) for v, label in items if v and v.strip()}, key=lambda x: (-len(x[0]), x))
+        todo = [(v, label) for v, label in todo if not self.unsafe_value(v) and v.lower() not in skip]
+        if not todo:
+            return text
+        rows, fields = _text_fields(text)
+        keep = re.compile(f"({PACKED.pattern[1:-1]}|{PLACEHOLDER.pattern})")
+        texts = [keep.split(s) for _row, _path, s in fields]
+        by_lower = {k.lower(): k for k in self.map}
+        changed = False
+        for value, label in todo:
+            rx = self.identity_rx(value)
+            n = sum(len(rx.findall(p)) for parts in texts for p in parts[::2])
+            if n:
+                key = by_lower.get(value.lower(), value)
+                ph = self.placeholder(key, label, times=n)
+                by_lower.setdefault(key.lower(), key)
+                for parts in texts:
+                    parts[::2] = [rx.sub(lambda _m: ph, p) for p in parts[::2]]
+                self.findings.append({"rule": "local_identity", "kind": "pii", "label": label})
+                changed = True
+        return _put_back(rows, ["".join(parts) for parts in texts]) if changed else text
+
+
+def local_identity() -> list[tuple[str, str]]:
+    """Harvest the local user's own OS username, full name, and global git identity
+    so they can be redacted even inside filenames, domains and subdomains."""
+    import subprocess
+    generic = {u.lower() for u in GENERIC_USERS}
+    out: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(val: str, label: str, min_len: int = 4) -> None:
+        v = val.strip()
+        if len(v) < min_len or v.lower() in generic or v.lower() in NOT_PEOPLE:
+            return
+        key = (v.lower(), label)
+        if key not in seen:
+            seen.add(key)
+            out.append((v, label))
+
+    def add_name(name: str) -> None:
+        name = re.sub(r"\s+", " ", name).strip()
+        if not name:
+            return
+        add(name, "PERSON", 4)
+        words = [w for w in re.split(r"\s+", name) if re.fullmatch(r"[A-Za-z][A-Za-z'\-]*", w)]
+        if len(words) >= 2:
+            joined = "".join(re.sub(r"[^A-Za-z]", "", w) for w in words).lower()
+            add(joined, "USER", 6)
+
+    for env_key in ("USER", "USERNAME"):
+        if os.environ.get(env_key):
+            add(os.environ[env_key], "USER", 4)
+    home_base = os.path.basename(os.path.normpath(HOME))
+    if home_base:
+        add(home_base, "USER", 4)
+    try:
+        import pwd
+        pw = pwd.getpwuid(os.getuid())
+        add(pw.pw_name, "USER", 4)
+        add_name((pw.pw_gecos or "").split(",", 1)[0])
+    except (ImportError, KeyError, OSError):
+        pass
+    try:
+        r = subprocess.run(["git", "config", "--global", "--get-regexp", r"^user\.(name|email)$"],
+                           capture_output=True, text=True, timeout=2)
+        if r.returncode == 0:
+            for line in r.stdout.splitlines():
+                k, _, v = line.partition(" ")
+                v = v.strip()
+                if k == "user.name":
+                    add_name(v)
+                elif k == "user.email" and "@" in v and CHECKS["not_example"](v):
+                    add(v, "EMAIL", 5)
+                    add(v.split("@", 1)[0], "USER", 5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return out
+
 
 _WHOLE = object()
 
@@ -3021,6 +3114,7 @@ def prep(path: str, use_model: bool | None = None, images: bool | None = None) -
     sts = to_sts(harness, model, msgs)  # convert first: drops cwd, ids, metadata
     red = Redactor()
     out = red.apply_structured(sts)
+    out = red.apply_identity(out)
     out, red.gitleaks = gitleaks_step(red, out)  # secrets the rules have no pattern for
     out, red.model = model_step(red, out, use_model)  # it doesn't read a picture's bytes (see PACKED)
     return out, red, harness
