@@ -3,7 +3,8 @@ const $ = (id) => document.getElementById(id);
 const root = $("submit");
 let rules = null;
 
-const GENERIC_USERS = new Set(["user","ubuntu","root","runner","admin","node","app","USER","shared","Shared","ec2-user","vscode","codespace","debian","you","me"]);
+const GENERIC_USERS = new Set(["user","ubuntu","root","runner","admin","node","app","USER","shared","Shared","ec2-user","vscode","codespace","debian","you","me",
+  "cloud-user","fedora","core","centos","bitnami","almalinux","suse","alpine","nobody","opc","nonroot"]);
 // Everything from here to the end of the Redactor does what the cli does (see the same names in
 // commontraces.py), and cli/tests/test_browser_rules.py runs both on the same text.
 const SERVICE_USERS = new Set(["admin","agent","agente","airflow","ansible","apache","backup","build","builder","circleci",

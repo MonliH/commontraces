@@ -10,6 +10,7 @@ request noticing.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import queue
 import secrets
@@ -155,6 +156,7 @@ class DB:
                 c.raw.executescript(sql)  # the indexes went with the old table
             fill_pids(c)
             c.raw.execute("create unique index if not exists items_pid on items(pid)")
+            hash_sessions(c)
 
 
 PID_LETTERS = "abcdefghjkmnpqrstuvwxyz"       # no i, l or o: they read as 1 and 0
@@ -172,6 +174,16 @@ def fill_pids(c) -> int:
     rows = c.execute("select id from items where pid is null").fetchall()
     for r in rows:
         c.execute("update items set pid=? where id=?", (new_pid(), r["id"]))
+    return len(rows)
+
+
+def hash_sessions(c) -> int:
+    """Hash the logins saved before the table kept only hashes, where they are: the row
+    changes and the cookie doesn't, so those browsers stay logged in. A cookie is 43
+    characters and a hash is 64, which is how a row from before is told apart."""
+    rows = c.execute("select token from sessions where length(token)<>64").fetchall()
+    for r in rows:
+        c.execute("update sessions set token=? where token=?", (hashlib.sha256(r["token"].encode()).hexdigest(), r["token"]))
     return len(rows)
 
 

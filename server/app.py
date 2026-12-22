@@ -261,6 +261,15 @@ def token_hash(tok: str) -> str:
     return hashlib.sha256(tok.encode()).hexdigest()
 
 
+def session_keys(cookie: str) -> tuple[str, str]:
+    """What a browser's cookie can stand as in sessions.token: its hash, which is all we keep,
+    or the cookie itself in a row from before sessions were hashed. A cookie shaped like a
+    hash is only ever looked up by its own hash, so a hash read out of the database logs
+    nobody in."""
+    h = token_hash(cookie)
+    return (h, h if re.fullmatch(r"[0-9a-f]{64}", cookie) else cookie)
+
+
 def new_token(c, uid: int, label: str) -> str:
     """A token for the cli or an agent. We keep only its hash, so it's shown once."""
     tok = "ct_" + secrets.token_urlsafe(32)
@@ -286,7 +295,7 @@ def current_user(request: Request, c):
     tok = request.cookies.get("s")
     if not tok:
         return None
-    return c.execute("select u.* from users u join sessions s on s.user_id=u.id where s.token=?", (tok,)).fetchone()
+    return c.execute("select u.* from users u join sessions s on s.user_id=u.id where s.token in (?,?)", session_keys(tok)).fetchone()
 
 
 def require_user(request: Request, c, csrf: str | None = None, check_csrf=True):
@@ -835,7 +844,7 @@ def set_password(request: Request, old: str = Form(""), new: str = Form(""), csr
         if len(new) < 8:
             raise HTTPException(400, "use at least 8 characters for the password")
         c.execute("update users set pw=? where id=?", (hash_pw(new), u["id"]))
-        c.execute("delete from sessions where user_id=? and token<>?", (u["id"], request.cookies.get("s", "")))
+        c.execute("delete from sessions where user_id=? and token not in (?,?)", (u["id"], *session_keys(request.cookies.get("s", ""))))
         return RedirectResponse("/account?changed=password", 303)
 
 
@@ -955,8 +964,8 @@ def login_page(request: Request, next: str = "/", err: str = ""):
 
 
 def start_session(c, uid: int, next: str):
-    tok = secrets.token_urlsafe(32)
-    c.execute("insert into sessions values(?,?,?)", (tok, uid, time.time()))
+    tok = secrets.token_urlsafe(32)  # the browser holds this; the table holds its hash
+    c.execute("insert into sessions values(?,?,?)", (token_hash(tok), uid, time.time()))
     r = RedirectResponse(safe_next(next), 303)
     r.set_cookie("s", tok, httponly=True, samesite="lax", max_age=365 * 86400,
                  secure=os.environ.get("CP_SECURE") == "1")
@@ -1027,7 +1036,7 @@ def signup(request: Request, name: str = Form(...), pw: str = Form(...), next: s
 @app.get("/logout")
 def logout(request: Request):
     with db() as c:
-        c.execute("delete from sessions where token=?", (request.cookies.get("s", ""),))
+        c.execute("delete from sessions where token in (?,?)", session_keys(request.cookies.get("s", "")))
     r = RedirectResponse("/", 303)
     r.delete_cookie("s")
     return r

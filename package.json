@@ -1,0 +1,15 @@
+{
+  "name": "commontraces-pi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pi package for commontraces: opt-in per-session skill and commands",
+  "homepage": "https://commontraces.org",
+  "license": "MIT",
+  "keywords": ["pi-package"],
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "pi": {
+    "extensions": ["./pi/extensions/commontraces.ts"]
+  }
+}

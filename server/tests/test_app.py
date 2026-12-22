@@ -663,6 +663,59 @@ def test_change_password():
     assert fresh.post("/login", data={"name": "pwuser", "pw": "new-password-1"}, follow_redirects=False).headers["location"] == "/"
 
 
+def test_a_session_is_kept_as_a_hash_and_older_ones_still_log_in():
+    import hashlib
+    A._hits.clear()
+    a, ca = client("hashed")
+    cookie = a.cookies.get("s")
+    def rows():
+        with A.db() as c:
+            return [r["token"] for r in c.execute("select s.token from sessions s join users u on u.id=s.user_id "
+                                                  "where u.name='hashed' order by s.created").fetchall()]
+    kept = hashlib.sha256(cookie.encode()).hexdigest()
+    assert rows() == [kept] and "hashed" in a.get("/account").text       # the table has the hash, the browser the cookie
+    thief = TestClient(A.app)
+    thief.cookies.set("s", kept)                                          # what the table holds is no use as a cookie
+    assert thief.get("/account", follow_redirects=False).status_code == 303
+    # a row from before sessions were hashed holds the cookie itself, and that browser stays logged in
+    with A.db() as c:
+        uid = c.execute("select id from users where name='hashed'").fetchone()["id"]
+        c.execute("insert into sessions values(?,?,?)", ("cookie-from-before-hashing", uid, 1.0))
+    old = TestClient(A.app)
+    old.cookies.set("s", "cookie-from-before-hashing")
+    assert "hashed" in old.get("/account").text
+    co = re.search(r'data-csrf="([0-9a-f]+)"', old.get("/contribute").text).group(1)
+    # changing the password from it keeps it and logs the other browser out
+    r = old.post("/user/password", data={"csrf": co, "old": "password123", "new": "new-password-1"}, follow_redirects=False)
+    assert r.status_code == 303 and rows() == ["cookie-from-before-hashing"]
+    assert "hashed" in old.get("/account").text and a.get("/account", follow_redirects=False).status_code == 303
+    # and logging out takes its row away
+    old.get("/logout", follow_redirects=False)
+    assert rows() == []
+
+
+def test_logins_from_before_are_hashed_when_the_site_starts():
+    import hashlib
+    A._hits.clear()
+    a, ca = client("carried")
+    now = hashlib.sha256(a.cookies.get("s").encode()).hexdigest()
+    with A.db() as c:
+        uid = c.execute("select id from users where name='carried'").fetchone()["id"]
+        c.execute("insert into sessions values(?,?,?)", ("cookie-from-before-hashing-2", uid, 1.0))   # as an older site saved it
+    old = TestClient(A.app)
+    old.cookies.set("s", "cookie-from-before-hashing-2")
+    assert "carried" in old.get("/account").text
+    def rows():
+        with A.db() as c:
+            return [r["token"] for r in c.execute("select token from sessions where user_id=? order by created", (uid,)).fetchall()]
+    for _ in range(2):                                       # every start does this; the second finds nothing to do
+        A.db.init()
+        assert rows() == [hashlib.sha256(b"cookie-from-before-hashing-2").hexdigest(), now]
+        assert "carried" in old.get("/account").text and "carried" in a.get("/account").text   # both browsers are still logged in
+    with A.db() as c:
+        assert c.execute("select count(*) n from sessions where length(token)<>64").fetchone()["n"] == 0
+
+
 def test_static_files_are_versioned():
     a, _ = client("staticv")
     page = a.get("/contribute").text
@@ -882,6 +935,19 @@ def test_not_for_storing_files(monkeypatch):
     assert a.post("/api/draft", json={"title": "first of the day", "content": trace("one")}, headers=h).status_code == 200
     r = a.post("/api/draft", json={"title": "second of the day", "content": trace("two")}, headers=h)
     assert r.status_code == 429 and "in the last day" in r.json()["error"]
+
+
+def test_an_upload_full_of_unclosed_tags_does_not_hold_the_site_up():
+    """One message of opening tags that never close took the site seconds at 100 KB and
+    four times as long at twice that, and nothing else was answered meanwhile."""
+    import time
+    a, ca = client("tagger")
+    rows = [{"type": "user", "sessionId": "s", "uuid": "1", "message": {"role": "user", "content": "fix the bug " + "<INSTRUCTIONS>" * 20_000}},
+            {"type": "assistant", "sessionId": "s", "uuid": "2", "message": {"id": "m", "model": "x", "role": "assistant",
+                                                                             "content": [{"type": "text", "text": "done"}]}}]
+    t = time.time()
+    r = a.post("/api/draft", json={"title": "opened and never closed", "content": "\n".join(json.dumps(x) for x in rows)}, headers={"X-CSRF": ca})
+    assert r.status_code in (200, 422) and time.time() - t < 5
 
 
 def test_for_search_engines():
@@ -1359,3 +1425,10 @@ def test_a_link_to_the_site_shows_a_card():
     line = re.search(r"<p>(.*?)</p>", card).group(1)
     assert '<div class="name"><i></i>commontraces</div>' in card and card.count("<p>") == 1 and "<h1>" not in card
     assert f'<meta property="og:image:alt" content="commontraces: {line}">' in home
+
+
+def test_the_upload_page_knows_the_same_generic_usernames_as_the_cli():
+    import re
+    js = (A.ROOT / "static" / "submit.js").read_text()
+    listed = re.search(r"const GENERIC_USERS = new Set\(\[(.*?)\]\);", js, re.S).group(1)
+    assert set(re.findall(r'"([^"]+)"', listed)) == set(ct.GENERIC_USERS)
