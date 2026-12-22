@@ -84,6 +84,8 @@ async def only_through_proxy(request: Request, call_next):
     sent = request.headers.get("x-origin-auth", "").encode("latin-1", "replace")
     if ORIGIN_SECRET and not hmac.compare_digest(sent, ORIGIN_SECRET.encode()):
         return PlainTextResponse("not found", status_code=404)
+    if not same_site_form(request):
+        return PlainTextResponse("that form was sent from another site", status_code=403)
     head = request.method == "HEAD"  # `curl -I` and uptime checks: answer as for GET, without the body
     if head:
         request.scope["method"] = "GET"
@@ -101,7 +103,23 @@ async def only_through_proxy(request: Request, call_next):
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "DENY")  # nobody frames the page that approves a login
     resp.headers.setdefault("Referrer-Policy", "same-origin")
+    if request.url.path.startswith("/api/"):
+        # An answer can hold a draft's title or a link made only for the account that asked.
+        # Nothing along the way keeps a copy.
+        resp.headers.setdefault("Cache-Control", "private, no-store")
     return resp
+
+
+def same_site_form(request: Request) -> bool:
+    """Whether a form a browser sent came from this site. A page elsewhere that posts one
+    names itself in Origin (or Referer). Without this check another site could post the
+    login form with its own account: the visitor would be signed in as them, and whatever
+    the visitor uploaded next would land in that account. Requests with neither header
+    (the cli's API, curl, a mail program's unsubscribe) are left alone."""
+    if request.url.path.startswith("/api/") or request.method in ("GET", "HEAD", "OPTIONS"):
+        return True
+    source = request.headers.get("origin") or request.headers.get("referer") or ""
+    return not source or urllib.parse.urlsplit(source).netloc == request.headers.get("host", "")
 app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 tpl = Jinja2Templates(directory=ROOT / "templates")
 
@@ -567,7 +585,11 @@ def raw(request: Request, iid: int = Depends(item_ref)):
         it, _, _ = load_item(c, iid, request)
         name = f"{ref(it)}.jsonl"
         if hasattr(store, "presign_get"):  # straight from the bucket, which is told what to call the file
-            return RedirectResponse(store.presign_get(it["blob_key"], name), 302)
+            r = RedirectResponse(store.presign_get(it["blob_key"], name), 302)
+            # A draft's link works for ten minutes without a login, so no cache keeps it;
+            # a published trace's is the same public file as everywhere else.
+            r.headers["Cache-Control"] = storage.cache_control(it["blob_key"])
+            return r
         src = trace_src(it)
         if not src.startswith("/"):
             return RedirectResponse(src, 302)

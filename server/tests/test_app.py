@@ -563,6 +563,42 @@ def test_head_and_headers():
     assert c.get("/faq").headers["x-content-type-options"] == "nosniff"
 
 
+def test_api_answers_and_private_links_are_not_kept():
+    """An API answer can hold a draft's title, and a draft's download a link made for its
+    owner alone. Neither may sit in a browser's or a proxy's cache."""
+    a, ca = client("nostore")
+    r = a.post("/api/draft", json={"title": "a private answer", "content": trace("cache")}, headers={"X-CSRF": ca})
+    assert r.headers["cache-control"] == "private, no-store"
+    iid = r.json()["id"]
+    me = a.get("/api/me")
+    assert me.headers["cache-control"] == "private, no-store" and "a private answer" in me.text
+    assert a.get("/api/cli").headers["cache-control"] == "private, no-store"
+    assert a.get(f"/item/{iid}.jsonl", follow_redirects=False).headers["cache-control"] == "private, no-store"
+    a.post(f"/item/{iid}/publish", data={"csrf": ca, "ack": "yes"})
+    # a published trace is public, and its file keeps the same five-minute rule as the rest
+    assert TestClient(A.app).get(f"/item/{iid}.jsonl").headers["cache-control"] == "public, max-age=300"
+
+
+def test_a_form_from_another_site_is_refused():
+    """Another site can post the login form to this one. Without the check a visitor would
+    be signed in as whoever made the form, and what they uploaded next would be readable
+    in that account."""
+    A._hits.clear()
+    TestClient(A.app).post("/signup", data={"terms": "yes", "name": "swayed", "pw": "password123"})
+    evil = {"Origin": "https://evil.example"}
+    fresh = TestClient(A.app)
+    r = fresh.post("/login", data={"name": "swayed", "pw": "password123"}, headers=evil, follow_redirects=False)
+    assert r.status_code == 403 and "set-cookie" not in r.headers
+    r = fresh.post("/login", data={"name": "swayed", "pw": "password123"},
+                   headers={"Referer": "https://evil.example/form"}, follow_redirects=False)
+    assert r.status_code == 403 and "set-cookie" not in r.headers
+    assert TestClient(A.app).post("/signup", data={"terms": "yes", "name": "other", "pw": "password123"}, headers=evil).status_code == 403
+    # from this site, and with no header at all (curl, a mail program's unsubscribe), forms still work
+    assert fresh.post("/login", data={"name": "swayed", "pw": "password123"},
+                      headers={"Origin": "http://testserver"}, follow_redirects=False).status_code == 303
+    assert TestClient(A.app).post("/login", data={"name": "swayed", "pw": "password123"}, follow_redirects=False).status_code == 303
+
+
 def test_export_file():
     import gzip
     a, ca = client("exporter")
@@ -593,12 +629,14 @@ def test_drafts_come_straight_from_the_bucket(monkeypatch):
         r = d.get(f"/item/{iid}.jsonl", follow_redirects=False)
         assert r.status_code == 302 and "response-content-disposition=attachment" in r.headers["location"]
         assert f"filename%3D%22{iid}.jsonl%22" in r.headers["location"]            # the file is named after the trace's id
+        assert r.headers["cache-control"] == "private, no-store"                  # and the link is kept nowhere
         assert TestClient(A.app).get(f"/item/{iid}.jsonl", follow_redirects=False).status_code == 404   # still private
         d.post(f"/item/{iid}/publish", data={"csrf": cd, "ack": "yes"})
         assert 'data-src="https://files.example.org/traces/' in d.get(f"/item/{iid}").text
         # once it's public, anyone's download is named after its id too, where the public address would name it after its hash
         r = TestClient(A.app).get(f"/item/{iid}.jsonl", follow_redirects=False)
         assert r.status_code == 302 and "/traces/" in r.headers["location"] and f"filename%3D%22{iid}.jsonl%22" in r.headers["location"]
+        assert r.headers["cache-control"] == "public, max-age=300"
         assert A.write_export() >= 1 and boto3.client("s3").head_object(Bucket="cp-drafts", Key=A.INDEX_KEY)["ContentLength"] > 0
         # an upload that never became a draft is swept once it's a day old, and nothing else is
         A.store.put("incoming/7/abandoned.jsonl", b"{}")
