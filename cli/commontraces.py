@@ -49,9 +49,25 @@ __version__ = "0.4.7"
 # refused); kind "pii" is redacted on the device and shown for review.
 # ---------------------------------------------------------------------------
 
+# Numbers written with a country code: how many digits follow each code. A + in front of a count, a
+# date or a timestamp, as in a diff, has the wrong number of them.
+_COUNTRY_DIGITS = (
+    ("7|27|31|32|33|34|36|40|41|48|51|56|61|66|94|853|852|971|372|370|371|374|375|593|595|598", "8,9"), ("45|47|65", "8"),
+    ("20|30|52|54|57|58|63|81|82|84|90|91|92|95|98|212|213|216|254|255|256|351|353|380|420|421|886|966|972|977", "9,10"),
+    ("39|43|44|46|49|55|60|62|64|234|358|880", "8,11"), ("86", "11"))
+_BR_AREA = "(?:1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9[1-9])"
+
+
+def _intl_phones() -> str:
+    some = "|".join(r"(?:%s)(?:[ .\-()]{0,2}\d){%s}" % x for x in _COUNTRY_DIGITS)
+    return r"(?<![\w.+/\-])\+(?:1[ .\-(]{0,2}[2-9](?:[ .\-()]{0,2}\d){9}|" + some + r")(?![\w\-/]|[ .]?\d)"
+
+
 RULES = [
     {"id": "private_key", "kind": "secret", "label": "PRIVATE_KEY",
-     "pattern": r"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----"},
+     # whole, or cut off before its END line, as `head` and a tool's output limit leave it (line numbers are skipped)
+     "pattern": r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN)[\s\S])*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
+                r"|(?:[^A-Za-z0-9+/=\-]{1,12}(?:\d{1,6}[^A-Za-z0-9+/=]{1,3})?[A-Za-z0-9+/=]{16,}){1,400})"},
     {"id": "aws_access_key", "kind": "secret", "label": "AWS_KEY",
      "pattern": r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"},
     {"id": "anthropic_key", "kind": "secret", "label": "API_KEY",
@@ -78,12 +94,21 @@ RULES = [
      "pattern": r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"},
     {"id": "bearer", "kind": "secret", "label": "TOKEN", "group": 1, "check": "entropy",
      "pattern": r"[Bb]earer\s+([A-Za-z0-9._~+/=\-]{20,})"},
+    {"id": "basic_auth", "kind": "secret", "label": "TOKEN", "group": 1, "check": "basic_auth",
+     "pattern": r"\b[Bb]asic\s+([A-Za-z0-9+/]{8,}={0,2})"},
+    # The user may be missing (redis://:pass@host), and the password may hold an @ or a /: it ends at the
+    # first @ with a host right after it. A port and a path (http://host:80/x@y) are not a password.
     {"id": "url_password", "kind": "secret", "label": "PASSWORD", "group": 1,
-     "pattern": r"\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@\"'\\]{1,64}:([^\s@/\"'\\]{3,128})@"},
+     "pattern": r"\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@\"'\\]{0,64}:(?!\d{1,5}[/?#])([^\s\"'`\\<>]{3,128}?)@(?=[\w.\-\[\]:]+(?:[/?#\s\"'`\\,;)}>]|$))"},
     {"id": "assigned_secret", "kind": "secret", "label": "SECRET", "group": 1, "check": "entropy",
      "pattern": r"(?:[Aa][Pp][Ii][_\-]?[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|ACCESS_KEY|AUTH)[A-Za-z_]{0,20}\\?[\"']?\s{0,3}[:=]\s{0,3}\\?[\"']?([A-Za-z0-9_\-./+=]{16,})"},
     {"id": "cookie", "kind": "secret", "label": "COOKIE", "group": 1, "check": "entropy",
      "pattern": r"[Ss]et-[Cc]ookie:\s{0,3}[^=\s;]{1,64}=([^\s;\"'\\]{12,})"},
+    {"id": "cookie_header", "kind": "secret", "label": "COOKIE", "group": 1, "check": "entropy",
+     "pattern": r"(?:(?<![\w\-])[Cc](?:ookie|OOKIE)\\?[\"']?\s{0,3}[:=]|--cookie[ =])\s{0,3}\\?[\"']?([A-Za-z0-9_.\-]{1,64}=[^\r\n\"'\\]{8,4000})"},
+    # shorter than assigned_secret takes, since what stands before it says password and nothing else
+    {"id": "password", "kind": "secret", "label": "PASSWORD", "group": 1, "check": "password",
+     "pattern": r"(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SENHA|[Pp]assword|[Pp]asswd|[Pp]assphrase|[Ss]enha|[Cc]ontrase\u00f1a|[Pp]asswort)\\?[\"']?[ \t]{0,3}[:=][ \t]{0,3}\\?[\"'`]?([^\s\"'`\\,;<>(){}\[\]|&]{6,64})(?![\w(\[{])"},
     {"id": "url_signature", "kind": "secret", "label": "TOKEN", "group": 1, "check": "entropy",
      "pattern": r"[?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|Signature|sig|token|access_token|api_key|apikey)=([^&\s\"'\\#]{12,})"},
     {"id": "meta_token", "kind": "secret", "label": "TOKEN", "group": 1, "check": "entropy",
@@ -92,21 +117,50 @@ RULES = [
     {"id": "email", "kind": "pii", "label": "EMAIL", "check": "not_example",
      "pattern": r"\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,190}\.[A-Za-z]{2,24}\b"},
     {"id": "phone", "kind": "pii", "label": "PHONE",
-     "pattern": r"(?<![\w.\-/])(?:\+\d{1,3}[ .\-]?)?\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}(?![\w.\-/])"},
+     "pattern": r"(?<![\w.\-/])(?:\+\d{1,3}[ .\-]?)?\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}(?![\w\-/]|\.\d)"},
+    {"id": "phone_intl", "kind": "pii", "label": "PHONE", "pattern": _intl_phones()},
+    {"id": "phone_br", "kind": "pii", "label": "PHONE",
+     "pattern": r"(?<![\w.\-+])(?:\(?" + _BR_AREA + r"\)?[ .\-]?9\d{4}[ .\-]\d{4}|\(" + _BR_AREA + r"\)[ ]?[2-5]\d{3}[ .\-]\d{4}|55" + _BR_AREA + r"9\d{8})(?![\w\-/]|\.\d)"},
     {"id": "ssn", "kind": "pii", "label": "ID_NUMBER",
      "pattern": r"(?<![\w\-])\d{3}-\d{2}-\d{4}(?![\w\-])"},
+    {"id": "br_id", "kind": "pii", "label": "ID_NUMBER", "check": "br_id",
+     "pattern": r"(?<![\w.\-])(?:\d{3}\.\d{3}\.\d{3}-\d{2}|\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2})(?![\w\-])"},
+    {"id": "cpf_digits", "kind": "pii", "label": "ID_NUMBER", "group": 1, "check": "br_id",
+     "pattern": r"[Cc][Pp][Ff][^\w\n]{0,6}(\d{11})(?!\w)"},
+    {"id": "iban", "kind": "pii", "label": "ACCOUNT", "check": "iban",
+     "pattern": r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,4})?\b"},
     {"id": "card", "kind": "pii", "label": "CARD", "check": "luhn",
      "pattern": r"(?<![\w\-.])(?:\d[ \-]?){12,18}\d(?![\w\-]|\.\d)"},
     {"id": "ipv4", "kind": "pii", "label": "IP", "check": "public_ip",
-     "pattern": r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"},
+     "pattern": r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)"},
+    {"id": "ipv4_host", "kind": "pii", "label": "IP", "group": 1, "check": "host_ip",  # here it can't be a version number
+     "pattern": r"(?:://|@)((?:\d{1,3}\.){3}\d{1,3})(?!\w|\.\d)"},
+    {"id": "ip_in_name", "kind": "pii", "label": "IP", "group": 1, "check": "host_ip",  # ec2-54-1-2-3.compute...
+     "pattern": r"\b(?:ec2|ip|static|dynamic|host|pool|dsl)-(\d{1,3}(?:-\d{1,3}){3})(?=[.\-])"},
+    {"id": "ipv6", "kind": "pii", "label": "IP", "check": "public_ip6",
+     "pattern": r"(?<![\w:.])[23][0-9A-Fa-f]{3}:[0-9A-Fa-f:]{2,35}(?![\w:])"},
+    {"id": "mac", "kind": "pii", "label": "MAC", "check": "device_mac",
+     "pattern": r"(?<![\w:\-])(?:[0-9A-Fa-f]{2}[:\-]){5}[0-9A-Fa-f]{2}(?![\w:\-])"},
     {"id": "home_user", "kind": "pii", "label": "USER", "group": 1, "check": "not_generic_user",
-     "pattern": r"(?:/Users/|/home/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9._\-]{2,64})"},
+     "pattern": r"(?:/Users/|/home/|/run/media/|%2F(?:Users|home)%2F|[A-Za-z]:\\{1,4}Users\\{1,4})([A-Za-z0-9._\-]{2,64})"},
+    # Claude Code names a project's folder after its path: ~/.claude/projects/-home-jane-code
+    {"id": "home_user_dashed", "kind": "pii", "label": "USER", "group": 1, "check": "not_generic_user",
+     "pattern": r"(?:^|[\n/\\\"'=])(?:[A-Za-z]-)?-(?:Users|home)-([A-Za-z0-9._]{2,64})(?![A-Za-z0-9._])"},
 ]
 
 GENERIC_USERS = {"user", "ubuntu", "root", "runner", "admin", "node", "app", "USER",
                  "shared", "Shared", "ec2-user", "vscode", "codespace", "debian", "you", "me"}
-EXAMPLE_DOMAINS = ("example.com", "example.org", "example.net", "anthropic.com",
-                   "openai.com", "users.noreply.github.com", "localhost")
+# Accounts that run software. In a path they're replaced like any other. Elsewhere the word is just a word.
+SERVICE_USERS = {"admin", "agent", "agente", "airflow", "ansible", "apache", "backup", "build", "builder", "circleci", "claude", "cloud",
+                 "codex", "coder", "dashboard", "data", "default", "demo", "deploy", "deployer", "developer", "docker", "elastic", "github",
+                 "gitlab", "grafana", "guest", "hadoop", "jenkins", "kafka", "linuxbrew", "local", "mysql", "nginx", "nobody", "oracle",
+                 "postgres", "project", "projects", "public", "python", "redis", "sandbox", "server", "service", "spark", "staff", "student",
+                 "system", "temp", "tester", "travis", "username", "usuario", "vagrant", "webapp", "worker", "workspace", "www-data"}
+EXAMPLE_DOMAINS = ("example.com", "example.org", "example.net", "localhost")
+# The addresses these two put in commits and docs are public. A person's address there is a person's.
+VENDOR_DOMAINS = ("anthropic.com", "openai.com")
+VENDOR_NAMES = {"noreply", "no-reply", "support", "help", "privacy", "security", "legal", "press", "sales", "info", "team", "usersafety",
+                "disclosure", "abuse"}
 
 
 def shannon(s: str) -> float:
@@ -130,7 +184,8 @@ def luhn(s: str) -> bool:
     return tot % 10 == 0 and len(set(d)) > 1
 
 
-def public_ip(s: str) -> bool:
+def public_ip(s: str, version: bool = True) -> bool:
+    """version: whether it stands where a version number could."""
     try:
         p = [int(x) for x in s.split(".")]
     except ValueError:
@@ -143,15 +198,82 @@ def public_ip(s: str) -> bool:
         return False
     if s in ("1.1.1.1", "8.8.8.8", "8.8.4.4", "1.0.0.1"):
         return False
-    # version strings like 1.2.3.4 look like IPs; require a real-looking first octet
-    return a >= 11 or b >= 10
+    # version strings like 1.2.3.4 look like IPs; require a real-looking octet
+    return not version or a >= 11 or b >= 10 or max(p) > 99
+
+
+def public_ip6(s: str) -> bool:
+    """An IPv6 address someone could be reached at: 2000::/3, without the ones kept for
+    documentation and the well-known resolvers."""
+    s = s.lower()
+    if s.count("::") > 1 or ":::" in s or (s.endswith(":") and not s.endswith("::")):
+        return False
+    groups = [g for g in s.split(":") if g]
+    if any(len(g) > 4 for g in groups) or (len(groups) != 8 if "::" not in s else len(groups) > 7):
+        return False
+    return not s.startswith(("2001:db8:", "2001:4860:4860:", "2606:4700:4700:", "2620:fe:", "2620:119:"))
+
+
+def device_mac(s: str) -> bool:
+    """The address of a real network card or access point. A router's says where it stands.
+    Ones that software made up, and the ones examples use, don't count."""
+    o = re.split(r"[:\-]", s.lower())
+    return not int(o[0], 16) & 3 and len(set(o)) > 3 and any(c.isalpha() for c in s) and ":".join(o[:3]) not in (
+        "00:00:00", "00:00:5e", "00:11:22", "08:00:27", "00:0c:29", "00:50:56", "00:16:3e")
+
+
+def br_id(s: str) -> bool:
+    """A CPF or a CNPJ, Brazil's numbers for a person and a company, by their check digits."""
+    d = [int(c) for c in s if c.isdigit()]
+    if len(d) not in (11, 14) or len(set(d)) == 1:
+        return False
+    top = 11 if len(d) == 11 else 9  # weights go 2, 3, 4... from the right, and a CNPJ's start over after 9
+    for n in (len(d) - 2, len(d) - 1):
+        tot = sum(x * (2 + i % (top - 1)) for i, x in enumerate(reversed(d[:n])))
+        if d[n] != (0 if tot % 11 < 2 else 11 - tot % 11):
+            return False
+    return True
+
+
+def iban(s: str) -> bool:
+    s = s.replace(" ", "")
+    return 15 <= len(s) <= 34 and int("".join(str(int(c, 36)) for c in s[4:] + s[:4])) % 97 == 1
+
+
+def basic_auth(s: str) -> bool:
+    """Base64 that holds name:password. "basic understanding" doesn't."""
+    try:
+        return re.fullmatch(r"[\x20-\x7e]*:[\x20-\x7e]+", base64.b64decode(s, validate=True).decode("latin-1")) is not None
+    except ValueError:
+        return False
+
+
+def not_example(v: str) -> bool:
+    name, _, domain = v.lower().rpartition("@")
+    under = lambda ds: any(domain == d or domain.endswith("." + d) for d in ds)
+    return not under(EXAMPLE_DOMAINS) and not (under(VENDOR_DOMAINS) and name in VENDOR_NAMES)
+
+
+def password_like(v: str) -> bool:
+    """Something typed as a password, and not code that names one: `password: str`,
+    `pwd = os.path`, `PASSWORD=$OTHER`, `password = password2`."""
+    return (any(c.isdigit() for c in v) and any(c.isalpha() for c in v) and shannon(v) >= 2.2
+            and not re.match(r"[$%*~/.#:=\-]|[Pp][Aa][Ss][Ss]|[Pp][Ww][Dd]|[Ss][Ee][Nn][Hh][Aa]|https?:|[Aa]rgon2|[Ss][Hh][Aa]-?\d|[Uu][Tt][Ff]-?\d", v)
+            and not re.fullmatch(r"[A-Za-z_]\w*(?:\.\w+)+", v))
 
 
 CHECKS = {
     "entropy": lambda v: shannon(v) >= 3.2 and any(c.isdigit() for c in v) and any(c.isalpha() for c in v),
     "luhn": luhn,
     "public_ip": public_ip,
-    "not_example": lambda v: not v.lower().split("@")[-1].endswith(EXAMPLE_DOMAINS),
+    "host_ip": lambda v: public_ip(v.replace("-", "."), version=False),
+    "public_ip6": public_ip6,
+    "device_mac": device_mac,
+    "br_id": br_id,
+    "iban": iban,
+    "basic_auth": basic_auth,
+    "password": password_like,
+    "not_example": not_example,
     "not_generic_user": lambda v: v not in GENERIC_USERS,
 }
 
@@ -163,20 +285,29 @@ def rules_json() -> list[dict]:
     return [{k: r[k] for k in ("id", "kind", "label", "pattern", "group", "check") if k in r} for r in RULES]
 
 
+_ESCAPE = re.compile(r"\\[nrt]")
+
+
 def find(text: str, kinds=("secret", "pii")):
-    """Yield (start, end, value, rule) for every rule match, after checks."""
+    """Yield (start, end, value, rule) for every rule match, after checks.
+
+    Code, logs and JSON that was cut short write a new line as \\n, two characters. What
+    starts right after one has a letter before it, so no rule that looks for the start of a
+    word sees it there. The rules read such text with real new lines in their place, two for
+    two, so every place stays where it was. Not home_user, for C:\\Users\\nina."""
+    view = _ESCAPE.sub("\n\n", text) if "\\" in text else text
     for rule, rx in _compiled:
         if rule["kind"] not in kinds:
             continue
-        g = rule.get("group", 0)
-        for m in rx.finditer(text):
-            v = m.group(g)
-            if v is None or PLACEHOLDER.fullmatch(v):
+        g, chk = rule.get("group", 0), rule.get("check")
+        for m in rx.finditer(text if rule["id"] == "home_user" else view):
+            a, b = m.span(g)
+            v = text[a:b]
+            if a < 0 or PLACEHOLDER.fullmatch(v):
                 continue
-            chk = rule.get("check")
-            if chk and not CHECKS[chk](v):
+            if chk and not CHECKS[chk](PLACEHOLDER.sub("", v)):  # what's already replaced counts for nothing
                 continue
-            yield m.start(g), m.end(g), v, rule
+            yield a, b, v, rule
 
 
 class Redactor:
@@ -284,9 +415,57 @@ class Redactor:
             if n:
                 ph = self.placeholder(value, "SECRET", "secret", times=n)
                 texts = [t.replace(value, ph) if value in t else t for t in texts]
-                self.findings.append({"rule": source, "kind": "secret", "label": "SECRET"})
+                self.findings.append({"rule": source, "kind": "secret", "label": ph[1:].rpartition("_")[0]})
                 changed = True
         return _put_back(rows, texts) if changed else text
+
+    def spread(self, text: str, own=()) -> str:
+        """The rules know a password by the address it stands in, and a username by the path.
+        Both turn up again with nothing beside them: `mysql -p...`, `ls -l`, a prompt, a
+        project's folder. Take them out there too. own is what this machine knows about the
+        person using it, [(value, label)] (see own_names)."""
+        text = self.apply_secrets(text, [v for v, (kind, _n) in self.seen.items() if kind == "secret" and len(v) >= 8
+                                         and any(c.isdigit() for c in v) and any(c.isalpha() for c in v)], "repeated")
+        rows, fields = _text_fields(text, True)
+        texts = [PACKED.split(f[2]) for f in fields]  # a short name turns up in packed data by chance
+        whole, mine, changed = "\n".join(f[2] for f in fields), {v for v, _label in own}, False
+        names = [(v, "USER") for v, ph in self.map.items() if ph.startswith("[USER_") and v not in mine]
+        for name, label in sorted({*own, *names}, key=lambda x: (-len(x[0]), x)):
+            rx = self.name_rx(name, label, whole, name in mine, self.map.get(name, name))
+            n = sum(len(rx.findall(p)) for parts in texts for p in parts[::2]) if rx else 0
+            if n:
+                ph = self.placeholder(name, label, times=n)
+                for parts in texts:
+                    parts[::2] = [rx.sub(lambda _m: ph, p) for p in parts[::2]]
+                self.findings.append({"rule": "repeated", "kind": "pii", "label": label})
+                changed = True
+        return _put_back(rows, ["".join(parts) for parts in texts], True) if changed else text
+
+    @staticmethod
+    def name_rx(name: str, label: str, whole: str, mine: bool, ph: str):
+        """Finds a name wherever it stands, or, when the name could be an ordinary word, only
+        where it can't be one: a folder's name, before an @, in a GitHub address. None when it
+        isn't worth looking for. whole is the trace's text, where paths already say ph."""
+        if PLACEHOLDER.search(name) or len(name) < 2:
+            return None
+        dashed = re.sub(r"[^A-Za-z0-9]", "-", name)  # how Claude Code writes it in a folder's name
+        n = "(?:" + "|".join(re.escape(x) for x in dict.fromkeys((name, dashed))) + ")"
+        if label != "USER":
+            words = [re.escape(w) for w in name.split()]
+            return re.compile(r"(?<![A-Za-z0-9])" + (r"[ ._\-]?".join(words) if len(words) > 1 else n) + r"(?![A-Za-z0-9])", re.I)
+        after = (r"^-home-", r"^-Users-", r"[\s/\\\"'=]-home-", r"[\s/\\\"'=]-Users-", r"--Users-", r"%2Fhome%2F", r"%2FUsers%2F")
+        sure = lambda n: "|".join([f"(?<={x}){n}(?![A-Za-z0-9])" for x in after]
+                                  + [r"(?<![A-Za-z0-9.\-])" + n + r"(?=@[A-Za-z0-9\[])", r"(?<=github\.com[/:])" + n + "(?=/)"])
+        if len(name) < 5 or name.lower() in SERVICE_USERS:
+            return re.compile(sure(n))
+        # /home/settings may be a page of a site. A home folder has dotfiles in it, or its name
+        # is used as a person's: as an owner in `ls -l`, or in one of the places above.
+        at = f"(?:{n}|{re.escape(ph)})"
+        home = (sure(at), r"[/\\]home[/\\]+" + at + r"[/\\]+\.", r"(?<![\w.\-])/Users/" + at, r"[A-Za-z]:\\+Users\\+" + at,
+                r"(?<!\S)" + n + " +" + n + r"(?!\S)")
+        if not mine and not re.search("|".join(home), whole):
+            return None
+        return re.compile(r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))" + n + r"(?![A-Za-z0-9])", re.I)
 
 
 _WHOLE = object()
@@ -303,12 +482,16 @@ def _json_rows(text: str):
         return None
 
 
+_DATA_URL = re.compile(r"data:image/[\w.+\-]{1,40}(?:;[\w.=\-]{1,60}){0,4},[A-Za-z0-9+/=_%\-]*")
+_BASE64 = re.compile(r"[A-Za-z0-9+/=_\-]*")
+
+
 def _is_blob(k: str, v: str, o: dict) -> bool:
     """A picture's bytes. The rules read text; base64 would only cost time and set
     them off by accident."""
-    if v.startswith("data:image/"):
-        return True
-    if k != "data":
+    if v.startswith("data:image/"):  # the whole of it, or a key in the text after a picture would pass unread
+        return _DATA_URL.fullmatch(v) is not None
+    if k != "data" or not _BASE64.fullmatch(v):
         return False
     kind = o.get("type") if k == "data" and "/" in str(o.get("type") or "") else (
         o.get("media_type") or o.get("mimeType") or o.get("mime_type") or o.get("mime"))
@@ -381,31 +564,36 @@ def _put_back(rows, texts: list[str], everywhere: bool = False) -> str:
     return put(rows[1]) if rows[0] is _WHOLE else "\n".join(put(r) for r in rows) + "\n"
 
 
-def _map_strings(o, fn):
+def _map_strings(o, fn, prefix="", depth=0):
+    """o with fn in place of every string. A string value is read with its key, as `key=value`.
+    A string that is JSON itself, as a tool call's arguments are, is opened first (see _nested):
+    in the file an agent writes with a tool, a key at the start of a line follows a \\n."""
     if isinstance(o, str):
-        return fn(o)
+        inner = _nested(o) if depth < 2 else None
+        return fn(o, prefix) if inner is None else json.dumps(_map_strings(inner[0], fn, "", depth + 1), **inner[1])
     if isinstance(o, list):
-        return [_map_strings(x, fn) for x in o]
-    if isinstance(o, dict):  # a string value is read with its key, as `key=value`
-        return {fn(k): (v if _is_blob(k, v, o) else fn(v, prefix=k + "=")) if isinstance(v, str) else _map_strings(v, fn)
-                for k, v in o.items()}
+        return [_map_strings(x, fn, "", depth) for x in o]
+    if isinstance(o, dict):
+        return {fn(k): v if isinstance(v, str) and _is_blob(k, v, o) else _map_strings(v, fn, k + "=", depth) for k, v in o.items()}
     return o
 
 
-def _strings(o):
+def _strings(o, prefix="", depth=0):
+    """Every string in o, as _map_strings reads them."""
     if isinstance(o, str):
-        yield o
+        inner = _nested(o) if depth < 2 else None
+        if inner is None:
+            yield prefix + o
+        else:
+            yield from _strings(inner[0], "", depth + 1)
     elif isinstance(o, list):
         for x in o:
-            yield from _strings(x)
+            yield from _strings(x, "", depth)
     elif isinstance(o, dict):
         for k, v in o.items():
             yield k
-            if isinstance(v, str):
-                if not _is_blob(k, v, o):
-                    yield f"{k}={v}"
-            else:
-                yield from _strings(v)
+            if not (isinstance(v, str) and _is_blob(k, v, o)):
+                yield from _strings(v, k + "=", depth)
 
 
 def scan_secrets(text: str) -> list[dict]:
@@ -2971,6 +3159,39 @@ def _is_sqlite(path: str) -> bool:
         return False
 
 
+def own_names() -> list[tuple[str, str]]:
+    """What this machine calls the person using it: their username, the machine's name, and the
+    name and email git signs with. A session is full of them, and none has a shape a rule could
+    know. Read here to be taken out, and sent nowhere."""
+    import getpass
+    import socket
+    out = []
+    try:
+        users = {os.path.basename(HOME), getpass.getuser()}
+    except (KeyError, OSError, ImportError):  # no such user, as in some containers
+        users = {os.path.basename(HOME)}
+    out += [(u, "USER") for u in sorted(users) if len(u) > 1 and u not in GENERIC_USERS]
+    host = socket.gethostname().split(".")[0]
+    # one that could be a word, or that a maker gives to every machine, tells nobody apart
+    if len(host) >= 5 and re.search(r"[\d\-]", host) and not re.fullmatch(r"(?i)macbook-(?:pro|air)|ip(?:-\d+){4}|raspberry-?pi\d?", host):
+        out.append((host, "HOST"))
+    for f in (os.path.join(HOME, ".gitconfig"), os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config"), "git", "config")):
+        try:
+            with open(f, encoding="utf-8", errors="replace") as fh:
+                user = re.search(r"^\s*\[user\]([^\[]*)", fh.read(), re.M)
+        except OSError:
+            continue
+        got = dict(re.findall(r"^\s*(name|email)\s*=\s*\"?([^\"\n#;]+?)\"?\s*$", user.group(1), re.M)) if user else {}
+        if "@" in got.get("email", "") and not_example(got["email"]):
+            out.append((got["email"], "EMAIL"))
+        name = got.get("name", "")
+        if len(name.split()) > 1:  # a full name, so "Mark" alone doesn't take every "mark" with it
+            out.append((name, "PERSON"))
+        elif len(name) >= 5 and name.lower() not in SERVICE_USERS | GENERIC_USERS:
+            out.append((name, "USER"))
+    return list(dict.fromkeys(out))
+
+
 def prep(path: str, use_model: bool | None = None, images: bool | None = None) -> tuple[str, Redactor, str]:
     images = KEEP_IMAGES if images is None else images
     if _is_sqlite(path):
@@ -2983,7 +3204,7 @@ def prep(path: str, use_model: bool | None = None, images: bool | None = None) -
         raise SystemExit(f"{path}: no messages found")
     sts = to_sts(harness, model, msgs)  # convert first: drops cwd, ids, metadata
     red = Redactor()
-    out = red.apply_structured(sts)
+    out = red.spread(red.apply_structured(sts), own_names())  # what the rules found, wherever else it stands
     out, red.gitleaks = gitleaks_step(red, out)  # secrets the rules have no pattern for
     out, red.model = model_step(red, out, use_model)  # it doesn't read a picture's bytes (see PACKED)
     return out, red, harness

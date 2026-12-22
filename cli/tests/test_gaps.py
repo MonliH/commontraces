@@ -1,0 +1,124 @@
+"""What used to get past the rules, and what they have to leave alone. Every value is made up."""
+import json, os, sys
+import pytest
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+import commontraces as ct
+
+KEYS = {"aws": "AKIA" + "IOSFODNN7EXAMPL3", "github": "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+        "anthropic": "sk-ant-api03-" + "Ab3dEf9hIj2kLm5nOp8qRs1tUv4wXy7z", "hf": "hf_" + "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789",
+        "google": "AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q", "stripe": "sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc"}
+PEM = "-----BEGIN OPENSSH " + "PRIVATE KEY-----"
+BODY = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
+
+LEAKS = [  # what it is, the text, what mustn't be in it afterwards
+    # a username, once a path has given it away
+    ("project folder", "/home/mariasilva/.claude/projects/-home-mariasilva-proj/x.jsonl", "mariasilva"),
+    ("project folder alone", "ls projects\n-home-mariasilva-proj", "mariasilva"),
+    ("project folder, Windows", "projects/C--Users-mariasilva-proj", "mariasilva"),
+    ("ls -l", "/home/mariasilva/p\ndrwxr-xr-x 2 mariasilva mariasilva 4096 Dec 1 .", "mariasilva"),
+    ("shell prompt", "/home/mariasilva/p\nmariasilva@notebook:~$ psql mariasilva_dev", "mariasilva"),
+    ("url-encoded", "file%3A%2F%2F%2Fhome%2Fmariasilva%2Fproj", "mariasilva"),
+    ("mounted disk", "/run/media/mariasilva/disk", "mariasilva"),
+    ("escaped again", "C:\\\\\\\\Users\\\\\\\\mariasilva\\\\\\\\x", "mariasilva"),
+    ("dotfiles", "/home/mariasilva/.ssh/config\ncreated by mariasilva", "mariasilva"),
+    ("another case", "/Users/mariasilva/p by MariaSilva", "MariaSilva"),
+    ("a dot in it", "/home/maria.silva/p\n-home-maria-silva-p", "maria-silva"),
+    ("a short one", "/home/ana/p in ~/.claude/projects/-home-ana-p by ana@box", "ana"),
+    ("commit address", "Author: M <12345678+mariasilva@users.noreply.github.com>", "mariasilva"),
+    # a secret, once an address has given it away
+    ("password again", "DB=postgres://app:Tr0ub4dor3x@db/x\nmysql -pTr0ub4dor3x", "Tr0ub4dor3x"),
+    ("token again", "API_TOKEN=Zk39fjQm20fjsk2lPx81\necho Zk39fjQm20fjsk2lPx81", "Zk39fjQm20fjsk2lPx81"),
+    # the end of a sentence
+    ("ip and a full stop", "The server is 93.184.216.34.", "93.184.216.34"), ("phone and a full stop", "Call me at 415-555-0182.", "415-555-0182"),
+    # phones outside North America, and with nothing between the digits
+    ("+1", "call +14155550182", "4155550182"), ("+55", "+55 11 98765-4321", "98765"), ("+55 together", "+5511987654321", "987654321"),
+    ("wa.me", "https://wa.me/5511987654321", "987654321"), ("Brazil", "(11) 98765-4321", "98765"), ("Brazil, landline", "(11) 3456-7890", "3456"),
+    ("+44", "+44 20 7946 0958", "7946"), ("+33", "+33 6 12 34 56 78", "34 56"), ("+49", "+49 30 901820123", "901820123"),
+    # numbers for people, companies and accounts, by their check digits
+    ("CPF", "cpf 529.982.247-25", "529.982"), ("CPF, digits", "CPF: 52998224725", "52998224725"), ("CNPJ", "11.222.333/0001-81", "11.222"),
+    ("IBAN", "GB82 WEST 1234 5698 7654 32", "5698"),
+    # addresses
+    ("ipv6", "addr 2804:14c:5b8a:9f01:a1b2:c3d4:e5f6:7788 dev", "2804:14c"), ("low ip", "at 5.9.123.45 now", "5.9.123.45"),
+    ("low ip in a url", "http://5.9.12.45:8080/", "5.9.12.45"), ("ip in a name", "ec2-54-201-33-18.us-west-2.compute.amazonaws.com", "54-201"),
+    ("network card", "ether a4:83:e7:2b:9c:10", "a4:83"),
+    # secrets with a shape or a name the rules didn't know
+    ("no user", "redis://:hunter2secret@redis:6379/0", "hunter2secret"), ("@ in it", "postgres://app:Str0ng@Pass99@db:5432/x", "Pass99"),
+    ("/ in it", "postgres://app:Str0ng/Pass99@localhost/x", "Pass99"), ("Cookie", "Cookie: a=1; sid=9f8e7d6c5b4a3f2e1d", "9f8e7d6c5b4a3f2e1d"),
+    ("Basic", "Authorization: Basic bWFyaWE6czNuaDRmMHJ0ZQ==", "bWFyaWE6czNuaDRmMHJ0ZQ"), ("short password", "DB_PASSWORD=hunter22", "hunter22"),
+    ("symbols", "PASSWORD=P@ss!w0rd#2026", "w0rd"), ("senha", "senha: Xk29fjsl20", "Xk29fjsl20"),
+    ("cut key", f"{PEM}\n{BODY}\n[truncated]", BODY), ("cut key, numbered", f"     1→{PEM}\n     2→{BODY}\n     3→{BODY}\n", BODY),
+    # an address that isn't an example
+    ("ends like a vendor's", "joao@myopenai.com", "joao"), ("a person at one", "jane.doe@openai.com", "jane.doe"),
+    ("after a picture", "data:image/png;base64,iVBORw0KGgo=\nAPI_KEY=Zk39fjQm20fjsk2lPx81", "Zk39fjQm20fjsk2lPx81"),
+]
+KEEP = ["v1.2.3.4 and 1.2.3.4.5, Chrome/120.0.6099.109, 127.0.0.1, 10.0.0.5, http://192.168.0.1/", "+1734567890\n+1734567890123\n+2024-12-01 10:00",
+        "+ 10 20 30\n+10 20 30 40 50", "3f2a9c1e-7b4d-4e8a-9c1f-2d3e4f5a6b7c 9f8e7d6c5b4a39281706f5e4d3c2b1a0", "2026-12-20 10:00:00 12:34:56 2024:12:01",
+        "password: str\npwd = os.path.join(a, b2)\nPASSWORD=$OTHER_1\npassword = password2\npassword: z.string().min(8)\npassword=\nnext_line_2",
+        "password = sha256(x)\nPWD=/srv/app2", "np.max(a) max-width", "http://localhost:3000/@vite/client http://host:8080/a@b.c",
+        "a basic understanding, basic authentication", "01:00:5e:00:00:fb 02:42:ac:11:00:02 00:00:00:00:00:00 aa:bb:cc:dd:ee:ff",
+        "2001:db8::1 2606:4700:4700::1111 ::1 fe80::1", "111.111.111-11 529.982.247-26", "GB82 WEST 1234 5698 7654 33",
+        "noreply@anthropic.com test@example.com support@openai.com", "cookie: banner",
+        "router.push('/home/ubuntu')", "/home/ubuntu/x and ubuntu"]
+
+
+def clean(text):
+    red = ct.Redactor()
+    out = red.spread(red.apply_structured(json.dumps({"type": "message", "message": {"role": "tool", "content": text}}) + "\n"))
+    assert ct.scan_secrets(out) == []  # the site would take it
+    return json.loads(out)["message"]["content"]
+
+
+@pytest.mark.parametrize("what,text,gone", LEAKS, ids=[x[0] for x in LEAKS])
+def test_taken_out(what, text, gone):
+    assert gone in text and gone not in clean(text)
+
+
+@pytest.mark.parametrize("text", KEEP)
+def test_left_alone(text):
+    assert clean(text) == text
+
+
+@pytest.mark.parametrize("name", KEYS)
+def test_a_key_at_the_start_of_a_line_a_tool_wrote(name):
+    """A tool call's arguments are JSON in a string: a line in the file it writes starts
+    after a \\n escape. The rules, and the site's check, read that as a letter before the key."""
+    args = json.dumps({"file_path": ".env", "content": f"# keys\n{KEYS[name]}\nmail jane@acme.io\n52.14.200.7"})
+    sts = ct.to_sts("claude-code", "m", [{"role": "user", "content": "x"}, {"role": "assistant", "content": "", "toolCalls": [
+        {"id": "c", "function": {"name": "Write", "arguments": args}}]}])
+    assert ct.scan_secrets(sts)
+    out = ct.Redactor().apply_structured(sts)
+    got = json.loads(json.loads(out.splitlines()[2])["message"]["toolCalls"][0]["function"]["arguments"])  # still JSON
+    assert got["content"].startswith("# keys\n[") and KEYS[name] not in out and got["content"].endswith("mail [EMAIL_1]\n[IP_1]")
+    # and in JSON a tool printed that was cut short, so it can't be opened
+    cut = '{"log": "start\\n' + KEYS[name] + "\\nend [cut"
+    assert ct.scan_secrets(json.dumps({"content": cut}) + "\n")
+    assert KEYS[name] not in clean(cut) and clean(cut).endswith("]\\nend [cut")
+
+
+def test_a_windows_name_that_starts_like_an_escape():
+    assert clean("C:\\Users\\nina\\x") == "C:\\Users\\[USER_1]\\x"
+
+
+def test_a_word_is_not_taken_for_a_username():
+    # a page of a site, an account that runs software, and a short name that is also a word
+    assert clean("open /home/dashboards/1 to see the dashboards") == "open /home/[USER_1]/1 to see the dashboards"
+    assert clean("src/home/settings/index.ts and settings").endswith("/index.ts and settings")
+    assert clean("/home/deploy/.ssh and deploy it, deploy@box") == "/home/[USER_1]/.ssh and deploy it, [USER_1]@box"
+    assert clean("/home/max/.ssh np.max(a) --max-old-space /p/-home-max-x") == "/home/[USER_1]/.ssh np.max(a) --max-old-space /p/-home-[USER_1]-x"
+
+
+def test_what_this_machine_knows_about_you(tmp_path, monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(ct, "HOME", str(tmp_path / "mariasilva"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "none"))
+    monkeypatch.setattr("getpass.getuser", lambda: "root")
+    monkeypatch.setattr("socket.gethostname", lambda: "marias-x1.lan")
+    (tmp_path / "mariasilva").mkdir()
+    (tmp_path / "mariasilva" / ".gitconfig").write_text('[user]\n\tname = "Maria da Silva"\n\temail = maria@acme.io\n[core]\n\tname = no\n')
+    own = ct.own_names()
+    assert own == [("mariasilva", "USER"), ("marias-x1", "HOST"), ("maria@acme.io", "EMAIL"), ("Maria da Silva", "PERSON")]
+    red = ct.Redactor()
+    assert red.spread("mariasilva on marias-x1, Maria da Silva, maria.da.silva, Mariana", own) == "[USER_1] on [HOST_1], [PERSON_1], [PERSON_1], Mariana"
+    f = tmp_path / "s.jsonl"
+    f.write_text(ct.to_sts("pi", "m", [{"role": "user", "content": "whoami"}, {"role": "tool", "content": "mariasilva"}]))
+    assert "mariasilva" not in ct.prep(str(f), False)[0]
