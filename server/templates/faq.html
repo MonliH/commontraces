@@ -37,11 +37,12 @@
 <h2 id="cleaning"><a href="#cleaning">How does the cleaning work?</a></h2>
 <p>Our upload CLI runs three cleaning passes to preserve your privacy and prevent leaked credentials and personal information. All three run locally on your computer.</p>
 <ol>
-<li>Pattern rules replace API keys, tokens, private keys, passwords in URLs, cookies, emails, phone numbers, card numbers, and public IPs.</li>
+<li>Pattern rules replace API keys, tokens, private keys, passwords in URLs, cookies, emails, phone numbers, card numbers, public IPs, and your username. What they find in one place is taken out everywhere in the session.</li>
 <li><a href="https://github.com/gitleaks/gitleaks">gitleaks</a>, an open-source secret scanner, then scans the result with its own default rules. The cli replaces what it flags, and stops the upload if it can't replace a match safely.</li>
 <li>We trained a privacy redaction model (<a href="https://huggingface.co/jonathanli/commontraces-redactor">jonathanli/commontraces-redactor</a>) made for coding agent traces, which reads the session and redacts content not caught by the pattern rules. This model can run on your CPU, is about 72M parameters (a 78 MB file, about 300 MB on disk with the libraries it runs on), and can process 1 MB of traces in about 14 seconds on 4 cores. The installer sets it up. Without the model, only the pattern rules run and the cli tells you so. Run <code>commontraces model install</code> to add it.</li>
 </ol>
 <p>Each value gets a stable placeholder like <code>[EMAIL_1]</code>, so the trace still reads right. To see what was replaced, run <code>commontraces check 3</code> or press enter on a session in the cli, or open "Show what was replaced" on the upload page.</p>
+<p>The title and notes are cleaned too, and so is a comment. Pictures lose what the file says beside what it shows, such as the place a photo was taken. Nothing checks what a picture shows, so look at each one.</p>
 <p>It's not perfect. We recommend reading the cleaned file yourself, or <a href="/prompt.txt">asking your own agent to</a>.</p>
 
 <h2 id="on-device"><a href="#on-device">Is my session uploaded anywhere to be cleaned or checked?</a></h2>
@@ -51,7 +52,7 @@
 <p>The site checks every upload with the pattern rules and gitleaks. A match from either blocks the upload. If you spot one in a published trace, flag it, and rotate the key. Once something is public, assume someone has it.</p>
 
 <h2 id="delete"><a href="#delete">Can I delete a trace?</a></h2>
-<p>Yes, at any time: from your page, from the trace's own page, or with <code>commontraces delete 12</code>. However, people may already have downloaded a published trace, and we can't guarantee nobody has any copies.</p>
+<p>Yes, at any time: from your page, from the trace's own page, or with <code>commontraces delete 12</code>. A copy in a cache can last a few minutes more. However, people may already have downloaded a published trace, and we can't guarantee nobody has any copies.</p>
 <p>The exception is a trace you published anonymously. We don't know it's yours, so only an admin can remove it. Flag it if it has to come down.</p>
 
 <h2 id="allowed"><a href="#allowed">Am I allowed to share my traces?</a></h2>
