@@ -122,3 +122,28 @@ def test_what_this_machine_knows_about_you(tmp_path, monkeypatch):
     f = tmp_path / "s.jsonl"
     f.write_text(ct.to_sts("pi", "m", [{"role": "user", "content": "whoami"}, {"role": "tool", "content": "mariasilva"}]))
     assert "mariasilva" not in ct.prep(str(f), False)[0]
+
+
+REMINDER = "<system-reminder>\nContents of CLAUDE.md: the client is Acme\n</system-reminder>"
+
+
+def test_a_projects_instructions_file_goes_with_its_heading():
+    block = "# AGENTS.md instructions for /home/nina/acme-secret\n\n<INSTRUCTIONS>\nnever name Acme\n</INSTRUCTIONS>"
+    codex = lambda role, text: {"type": "response_item", "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}
+    rows = [codex("user", block), codex("user", block + "\nfix the tests"), codex("assistant", "ok")]
+    _h, _m, msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in rows))
+    assert [m["content"] for m in msgs] == ["fix the tests", "ok"]
+    # a trace cleaned by an earlier version has the heading and not the block
+    old = ct.to_sts("codex", None, [{"role": "user", "content": "# AGENTS.md instructions for /home/[USER_1]/acme-secret"}] + msgs)
+    assert ct.detect_and_convert(old)[2] == msgs
+    mine = "# AGENTS.md instructions for new people\nwrite them, please"
+    assert ct._clean(mine) == mine
+
+
+def test_reminders_around_a_tools_result():
+    tool = lambda text: ct._msg("tool", text)["content"]
+    assert tool("1\tx = 1\n\n" + REMINDER + "\n" + REMINDER) == "1\tx = 1"
+    assert tool(REMINDER + "\nok") == "ok" and tool(REMINDER) == ""
+    middle = "a\n" + REMINDER + "\nb"  # it may be in the file the tool read
+    assert tool(middle) == middle and tool("  x \n") == "  x \n"
+    assert tool("<system-reminder>" * 50_000) == "<system-reminder>" * 50_000

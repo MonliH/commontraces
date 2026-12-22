@@ -32,6 +32,7 @@ import pathlib
 import re
 import secrets as _secrets
 import sqlite3
+import struct
 import sys
 import textwrap
 import time
@@ -1583,6 +1584,136 @@ def image_kind(raw: bytes) -> str | None:
     return None
 
 
+# What a picture says beside what it shows: where and when it was taken, on what, by whom,
+# and in some a smaller picture from before it was cropped. None of it is on the screen, so
+# nobody looking a draft over would see it. A picture is copied part by part, and only the
+# parts that change how it looks are kept, so its pixels stay as they were.
+_PNG_KEEP = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"cICP", b"mDCV", b"cLLI",
+             b"sBIT", b"bKGD", b"pHYs", b"caNv", b"acTL", b"fcTL", b"fdAT"}
+_WEBP_KEEP = {b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF", b"ICCP"}
+_GIF_KEEP = (b"NETSCAPE2.0", b"ANIMEXTS1.0", b"ICCRGBG1012")  # how often it loops, and its colours
+_JPEG_MARK = re.compile(rb"\xff+([^\x00\xff\xd0-\xd7])", re.S)  # the next one after a scan's own bytes
+_HAS_METADATA = re.compile(rb"!\xfe|Exif\0\0|eXIf|EXIF|http://ns\.adobe\.com|<x:xmpmeta|XMP Data|XML:com|tEXt|zTXt|iTXt|Photoshop 3\.0")
+
+
+def _only_says_ai(raw: bytes) -> bool:
+    """Whether a picture's signed origin (C2PA) says a model made it and nothing about a
+    person: that label is worth keeping. One a camera or an editor wrote can hold a name, a
+    place, or a smaller picture from before an edit."""
+    return b"trainedAlgorithmicMedia" in raw and not re.search(rb"c2pa\.thumbnail|stds\.|cawg\.|CreativeWork", raw)
+
+
+def _turned(exif: bytes) -> bytes | None:
+    """An EXIF block that says only which way up the picture goes, or None if it needn't."""
+    t = exif[6:] if exif[:6] == b"Exif\0\0" else exif
+    e = {b"II": "<", b"MM": ">"}.get(t[:2])
+    if not e or len(t) < 8:
+        return None
+    at = struct.unpack_from(e + "I", t, 4)[0]
+    for i in range(struct.unpack_from(e + "H", t, at)[0]):
+        tag, kind, _n, way = struct.unpack_from(e + "HHIH", t, at + 2 + 12 * i)
+        if tag == 0x0112:
+            return b"MM\0*" + struct.pack(">IHHHIHHI", 8, 1, 0x0112, 3, 1, way, 0, 0) if kind == 3 and 2 <= way <= 8 else None
+    return None
+
+
+def _bare_png(raw: bytes) -> bytes:
+    out, at = [raw[:8]], 8
+    while True:
+        n, kind = struct.unpack_from(">I4s", raw, at)
+        if at + 12 + n > len(raw):
+            raise ValueError("cut off")
+        if kind in _PNG_KEEP or (kind == b"caBX" and _only_says_ai(raw)):
+            out.append(raw[at:at + 12 + n])
+        elif kind == b"eXIf" and (way := _turned(raw[at + 8:at + 8 + n])):
+            out.append(struct.pack(">I", len(way)) + kind + way + struct.pack(">I", zlib.crc32(kind + way)))
+        at += 12 + n
+        if kind == b"IEND":  # anything after this isn't the picture
+            return b"".join(out)
+
+
+def _bare_jpeg(raw: bytes) -> bytes:
+    out, at, turned = [raw[:2]], 2, False
+    while True:
+        while raw[at + 1] == 0xff:
+            at += 1
+        if raw[at] != 0xff:
+            raise ValueError("no marker")
+        kind = raw[at + 1]
+        if kind == 0xd9:  # a phone puts a second picture, or a video, after this
+            return b"".join(out) + raw[at:at + 2]
+        end = at + 2 + struct.unpack_from(">H", raw, at + 2)[0]
+        body = raw[at + 4:end]
+        if end > len(raw):
+            raise ValueError("cut off")
+        if kind == 0xda:  # a scan: its bytes run up to the next marker
+            m = _JPEG_MARK.search(raw, end)
+            if not m:
+                return b"".join(out) + raw[at:]  # cut short, and shown as far as it goes
+            end = m.end() - 2
+            out.append(raw[at:end])
+        elif kind == 0xe0 and body[:5] == b"JFIF\0":
+            out.append(raw[at:end] if len(body) == 14 else b"\xff\xe0\0\x10" + body[:12] + b"\0\0")  # without its thumbnail
+        elif kind == 0xe1 and body[:6] == b"Exif\0\0" and not turned and (way := _turned(body)):
+            turned = True
+            out.append(b"\xff\xe1" + struct.pack(">H", len(way) + 8) + b"Exif\0\0" + way)
+        elif not (0xe0 <= kind <= 0xef or kind == 0xfe) or (kind == 0xe2 and body[:12] == b"ICC_PROFILE\0") \
+                or (kind == 0xee and body[:5] == b"Adobe") or (kind == 0xeb and body[:2] == b"JP" and _only_says_ai(raw)):
+            out.append(raw[at:end])
+        at = end
+
+
+def _bare_gif(raw: bytes) -> bytes:
+    def blocks(at):  # past a run of sub-blocks
+        while raw[at]:
+            at += raw[at] + 1
+        return at + 1
+    table = lambda flags: 3 << (flags & 7) + 1 if flags & 0x80 else 0  # noqa: E731
+    at = 13 + table(raw[10])
+    out = [raw[:at]]
+    while raw[at] != 0x3b:
+        if raw[at] == 0x2c:
+            end = blocks(at + 11 + table(raw[at + 9]))
+        elif raw[at] == 0x21:
+            end = blocks(at + 2)
+        else:
+            raise ValueError("no block")
+        if raw[at] == 0x2c or raw[at + 1] == 0xf9 or (raw[at + 1] == 0xff and raw[at + 3:at + 14] in _GIF_KEEP):
+            out.append(raw[at:end])
+        at = end
+    return b"".join(out) + b";"
+
+
+def _bare_webp(raw: bytes) -> bytes:
+    size, at, parts, way = 8 + struct.unpack_from("<I", raw, 4)[0], 12, [], None
+    if size > len(raw):
+        raise ValueError("cut off")
+    while at + 8 <= size:
+        kind, n = struct.unpack_from("<4sI", raw, at)
+        end = at + 8 + n + n % 2
+        if at + 8 + n > size:
+            raise ValueError("cut off")
+        if kind in _WEBP_KEEP or (kind == b"C2PA" and _only_says_ai(raw)):
+            parts.append(raw[at:end])
+        elif kind == b"EXIF" and not way and (way := _turned(raw[at + 8:at + 8 + n])):
+            parts.append(kind + struct.pack("<I", len(way)) + way)
+        at = end
+    if parts and parts[0][:4] == b"VP8X":  # its header says which of these it has
+        flags = parts[0][8] & ~0x0c | (0x08 if way else 0)
+        parts[0] = parts[0][:8] + bytes([flags]) + parts[0][9:]
+    body = b"WEBP" + b"".join(parts)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def bare_picture(raw: bytes) -> bytes | None:
+    """The picture without what it says beside what it shows (see above). One that can't be
+    read part by part is returned as it is, or None if it looks like it has such notes."""
+    try:
+        return {"image/png": _bare_png, "image/jpeg": _bare_jpeg, "image/gif": _bare_gif, "image/webp": _bare_webp}[image_kind(raw)](raw)
+    except (ValueError, IndexError, KeyError, struct.error):
+        return None if _HAS_METADATA.search(raw) else raw
+
+
 def _blob_of(b: dict) -> tuple[str, str, str] | None:
     """(type, base64, name) when a content block carries a file's bytes, in any of the
     shapes agents write. A picture given only by path, link or file id has no bytes here."""
@@ -1650,7 +1781,8 @@ def finish(msgs: list[dict], images: bool = True) -> list[dict]:
     leave out what a trace doesn't carry, saying so where each one stood. A picture is
     kept when it really is a PNG, JPEG, GIF or WebP, it's within MAX_IMAGE, it's among
     the first MAX_IMAGES, and the whole trace stays within MAX_UPLOAD. Reading a trace
-    that was already through here changes nothing."""
+    that was already through here changes nothing. What a picture says about where, when
+    and on what it was made is taken out (see bare_picture)."""
     slots = []  # every picture in order: [its attachment, why it's left out]
     for m in msgs:
         for a in m.get("attachments") or []:
@@ -1682,6 +1814,8 @@ def finish(msgs: list[dict], images: bool = True) -> list[dict]:
             s[1] = f"over {MAX_IMAGE // 2 ** 20} MB"
         elif kept >= MAX_IMAGES:
             s[1] = f"a trace carries {MAX_IMAGES}"
+        elif not (raw := bare_picture(raw)):
+            s[1] = "its hidden details couldn't be taken out"
         else:
             kept += 1
             s[0] = {"type": real, "data": base64.b64encode(raw).decode()}
@@ -1858,11 +1992,30 @@ def pictures_in(text: str, cleaned: str) -> str:
 
 # Blocks harnesses inject into user turns: instructions files, memory, environment
 # details. They are long, mostly about the uploader's machine, and not part of the task.
-BOILERPLATE = re.compile(r"<(system-reminder|environment_context|environment_details|user_instructions|INSTRUCTIONS|permissions instructions)>[\s\S]*?</\1>\s*")
+# Codex puts a line above its block that names the project's folder.
+_AGENTS_HEAD = r"#+ AGENTS\.md instructions(?: for [^\n]{0,1000})?[ \t]*(?:\n\s*|$)"
+BOILERPLATE = re.compile(r"(?:" + _AGENTS_HEAD + r")?<(system-reminder|environment_context|environment_details|user_instructions|INSTRUCTIONS|permissions instructions)>[\s\S]*?</\1>\s*")
 
 
 def _clean(text: str) -> str:
-    return BOILERPLATE.sub("", text).strip() if "<" in text else text
+    text = BOILERPLATE.sub("", text).strip() if "<" in text else text
+    return "" if text[:1] == "#" and re.fullmatch(_AGENTS_HEAD, text) else text  # a trace cleaned before kept that line
+
+
+def _no_reminders(text: str) -> str:
+    """A tool's result without the reminders the harness put before or after it: memory files,
+    notes for the model. One in the middle stays, since it may be in the file the tool read."""
+    a, b = "<system-reminder>", "</system-reminder>"
+    if a not in text:
+        return text
+    while True:
+        s = text.strip()
+        if s.startswith(a) and b in s:
+            text = s[s.index(b) + len(b):].lstrip()
+        elif s.endswith(b) and a in s:
+            text = s[:s.rindex(a)].rstrip()
+        else:
+            return text
 
 
 def _args(a) -> str:
@@ -1870,7 +2023,7 @@ def _args(a) -> str:
 
 
 def _msg(role, content="", **kw):
-    m = {"role": role, "content": _clean(content) if role in ("user", "system") else content}
+    m = {"role": role, "content": _clean(content) if role in ("user", "system") else _no_reminders(content) if role == "tool" else content}
     m.update({k: v for k, v in kw.items() if v not in (None, "", [])})
     return m
 
@@ -2208,9 +2361,11 @@ def from_pi_or_sts(rows):
                     text.append(_text_of([b], att))
         else:
             text.append(_text_of(content, att))
-        msgs.append(_msg(role if role in ("user", "assistant", "system") else "user", "\n".join(x for x in text if x),
-                         reasoningContent="\n".join(x for x in think if x), toolCalls=calls, model=m.get("model"),
-                         attachments=att))
+        out = _msg(role if role in ("user", "assistant", "system") else "user", "\n".join(x for x in text if x),
+                   reasoningContent="\n".join(x for x in think if x), toolCalls=calls, model=m.get("model"),
+                   attachments=att)
+        if out["content"] or role != "user" or att or not any(text):  # not one that was only a harness's own text
+            msgs.append(out)
     return msgs, model, harness
 
 
