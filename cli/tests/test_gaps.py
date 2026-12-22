@@ -95,6 +95,15 @@ def test_a_key_at_the_start_of_a_line_a_tool_wrote(name):
     assert KEYS[name] not in clean(cut) and clean(cut).endswith("]\\nend [cut")
 
 
+NUMBERS = {"card_number": 5555555555554444, "cpf": 52998224725, "phone": 4155550182, "wa": 5511987654321, "order": 1734567890, "big": 12345678901234567890, "ok": 200}
+
+
+def test_a_number_in_json_a_tool_printed():
+    got = json.loads(clean(json.dumps(NUMBERS)))
+    assert {k for k, v in got.items() if v != NUMBERS[k]} == {"card_number", "cpf", "wa"}
+    assert got["card_number"] == "[CARD_1]" and got["big"] == NUMBERS["big"] and got["ok"] == 200
+
+
 def test_a_windows_name_that_starts_like_an_escape():
     assert clean("C:\\Users\\nina\\x") == "C:\\Users\\[USER_1]\\x"
 

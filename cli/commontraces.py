@@ -572,10 +572,18 @@ def _put_back(rows, texts: list[str], everywhere: bool = False) -> str:
     return put(rows[1]) if rows[0] is _WHOLE else "\n".join(put(r) for r in rows) + "\n"
 
 
+def _number(o, depth: int) -> str | None:
+    """A number as text, long enough to be a phone, a card or an id. Only in JSON that stood in a
+    string, like a tool's result: what a trace's own numbers say isn't anybody's."""
+    s = json.dumps(o) if depth and type(o) in (int, float) else ""
+    return s if len(s) >= 7 else None
+
+
 def _map_strings(o, fn, prefix="", depth=0):
     """o with fn in place of every string. A string value is read with its key, as `key=value`.
     A string that is JSON itself, as a tool call's arguments are, is opened first (see _nested):
-    in the file an agent writes with a tool, a key at the start of a line follows a \\n."""
+    in the file an agent writes with a tool, a key at the start of a line follows a \\n. A number
+    in it is read too, and becomes a string when it is replaced."""
     if isinstance(o, str):
         inner = _nested(o) if depth < 2 else None
         return fn(o, prefix) if inner is None else json.dumps(_map_strings(inner[0], fn, "", depth + 1), **inner[1])
@@ -583,7 +591,9 @@ def _map_strings(o, fn, prefix="", depth=0):
         return [_map_strings(x, fn, "", depth) for x in o]
     if isinstance(o, dict):
         return {fn(k): v if isinstance(v, str) and _is_blob(k, v, o) else _map_strings(v, fn, k + "=", depth) for k, v in o.items()}
-    return o
+    n = _number(o, depth)
+    now = fn(n, prefix) if n else n
+    return o if now == n else now
 
 
 def _strings(o, prefix="", depth=0):
@@ -602,6 +612,8 @@ def _strings(o, prefix="", depth=0):
             yield k
             if not (isinstance(v, str) and _is_blob(k, v, o)):
                 yield from _strings(v, k + "=", depth)
+    elif _number(o, depth):
+        yield prefix + _number(o, depth)
 
 
 def scan_secrets(text: str) -> list[dict]:

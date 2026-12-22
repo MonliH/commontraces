@@ -98,12 +98,20 @@ function nameRx(name, whole, ph) {
 // text with fn(string, "key=") in place of every string in it, when it's JSON or JSONL, and of all of
 // it when it isn't. JSON inside a string, as a tool call's arguments are, is opened too: there a
 // key at the start of a line follows a "\n" escape, and nothing that looks for a word's start sees it.
+// JSON.parse rounds a number over 16 digits, so in JSON that stood in a string those are held as text, marked, and
+// written back as they were.
+const LONG = /"(?:[^"\\]|\\.)*"|-?\d{16,}(?![\d.eE])/g, MARK = "\u0001";
+const openJSON = (s) => JSON.parse(s.replace(LONG, (m) => m[0] === '"' ? m : `"\\u0001${m}"`));
+const closeJSON = (o) => JSON.stringify(o).replace(/"\\u0001(-?\d+)"/g, "$1");
 function mapStrings(text, fn, skip = () => false) {
   const walk = (o, prefix = "", depth = 0) => {
+    // A number in it is read too, and becomes a string when it is replaced.
+    const long = typeof o === "string" && o[0] === MARK, num = long ? o.slice(1) : depth && typeof o === "number" ? JSON.stringify(o) : "";
+    if (num.length >= 7) { const now = fn(num, prefix); return now === num ? o : now; }
     if (typeof o === "string") {
       if (depth < 2 && /^[[{][^]*[\]}]$/.test(o)) {
-        let inner; try { inner = JSON.parse(o); } catch { return fn(o, prefix); }
-        const was = JSON.stringify(inner), now = JSON.stringify(walk(inner, "", depth + 1));
+        let inner; try { inner = openJSON(o); } catch { return fn(o, prefix); }
+        const was = closeJSON(inner), now = closeJSON(walk(inner, "", depth + 1));
         return now === was ? o : now;
       }
       return fn(o, prefix);
