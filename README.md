@@ -173,6 +173,7 @@ Your page counts what you've shared, for you alone: the number of traces, and th
 | Gemini CLI (older sessions) | `~/.gemini/tmp/*/chats` |
 | Qwen Code | `~/.qwen/projects/*/chats` |
 | GitHub Copilot CLI | `~/.copilot/session-state` |
+| Copilot chat (VS Code editors) | `User/workspaceStorage/*/chatSessions` in your app data folder |
 | Cline, Roo Code, Kilo | your editor's `globalStorage/*/tasks` |
 | Continue | `~/.continue/sessions` |
 | Pi, Factory Droid | `~/.pi/agent/sessions`, `~/.factory/sessions` |
