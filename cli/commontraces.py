@@ -3113,6 +3113,7 @@ def session_folder(ref: str) -> str | None:
                 return str(json.loads('"' + m.group(1) + '"')) or None
             except ValueError:
                 return m.group(1) or None
+        return None  # gptme rows carry no metadata: a "cwd" in the log is conversation text, not the folder
     try:
         with open(ref, "rb") as f:
             head = f.read(256 * 1024).decode("utf-8", "replace")

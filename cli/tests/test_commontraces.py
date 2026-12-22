@@ -104,6 +104,9 @@ def test_gptme_session_folder(tmp_path):
     log = d / "conversation.jsonl"
     log.write_text(json.dumps({"role":"user","content":"hi","timestamp":"t"}) + "\n")
     assert ct.session_folder(str(log)) is None
+    # no config.toml: a "cwd" key in the log is not gptme's workspace, so don't fall back to scanning
+    log.write_text(json.dumps({"role":"user","content":"hi","timestamp":"t","cwd":"/tmp/build"}) + "\n")
+    assert ct.session_folder(str(log)) is None
     (d / "config.toml").write_text('[chat]\nmodel = "x"\nworkspace = "/home/jane/work/acme"\nname = "n"\n')
     assert ct.session_folder(str(log)) == "/home/jane/work/acme"
     assert not ct.folder_allowed(ct.session_folder(str(log)), {"exclude": ["/home/jane/work"]})
