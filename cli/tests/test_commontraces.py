@@ -107,6 +107,10 @@ def test_gptme_session_folder(tmp_path):
     (d / "config.toml").write_text('[chat]\nmodel = "x"\nworkspace = "/home/jane/work/acme"\nname = "n"\n')
     assert ct.session_folder(str(log)) == "/home/jane/work/acme"
     assert not ct.folder_allowed(ct.session_folder(str(log)), {"exclude": ["/home/jane/work"]})
+    for line in ("workspace = '/home/jane/work/acme'", 'workspace = "/home/jane/work/acme"  # client',
+                 'workspace = "/home/jane/work/acme" # \\U0001F600'):
+        (d / "config.toml").write_text(f'[chat]\n{line}\n')
+        assert ct.session_folder(str(log)) == "/home/jane/work/acme", line
 
 def test_gemini_and_openai():
     g = {"messages":[{"type":"user","content":"q"},{"type":"gemini","content":"a","model":"gemini-x","toolCalls":[{"id":"1","name":"ls","args":{},"result":[{"functionResponse":{"response":{"output":"f"}}}]}]}]}

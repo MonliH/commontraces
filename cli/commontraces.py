@@ -3105,12 +3105,14 @@ def session_folder(ref: str) -> str | None:
                 cfg = f.read(64 * 1024)
         except OSError:
             cfg = ""
-        m = re.search(r'^workspace\s*=\s*("(?:[^"\\]|\\.)*")\s*$', cfg, re.M)
+        m = re.search(r'^workspace\s*=\s*(?:"((?:[^"\\]|\\.)*)"|\'([^\']*)\')\s*(?:#.*)?$', cfg, re.M)
         if m:
+            if m.group(2) is not None:
+                return m.group(2) or None
             try:
-                return str(json.loads(m.group(1))) or None
+                return str(json.loads('"' + m.group(1) + '"')) or None
             except ValueError:
-                pass
+                return m.group(1) or None
     try:
         with open(ref, "rb") as f:
             head = f.read(256 * 1024).decode("utf-8", "replace")
