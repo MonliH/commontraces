@@ -114,6 +114,11 @@ def test_gptme_session_folder(tmp_path):
                  'workspace = "/home/jane/work/acme" # \\U0001F600'):
         (d / "config.toml").write_text(f'[chat]\n{line}\n')
         assert ct.session_folder(str(log)) == "/home/jane/work/acme", line
+    # a byte that is not UTF-8 in a hand-edited config must not escape as UnicodeDecodeError
+    (d / "config.toml").write_bytes(b'[chat]\nname = "\xff"\nworkspace = "/home/jane/work/acme"\n')
+    assert ct.session_folder(str(log)) == "/home/jane/work/acme"
+    (d / "config.toml").write_bytes(b'\xff\xfe')
+    assert ct.session_folder(str(log)) is None
 
 def test_gptme_default_name_per_session(tmp_path):
     # every gptme log is named conversation.jsonl; the cleaned/review/images paths must not collide

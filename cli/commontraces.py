@@ -3101,8 +3101,8 @@ def session_folder(ref: str) -> str | None:
     if os.path.basename(ref) == "conversation.jsonl":
         # gptme keeps the workspace in the config.toml beside the log, not in the log.
         try:
-            with open(os.path.join(os.path.dirname(ref), "config.toml"), encoding="utf-8") as f:
-                cfg = f.read(64 * 1024)
+            with open(os.path.join(os.path.dirname(ref), "config.toml"), "rb") as f:
+                cfg = f.read(64 * 1024).decode("utf-8", "replace")
         except OSError:
             cfg = ""
         m = re.search(r'^workspace\s*=\s*(?:"((?:[^"\\]|\\.)*)"|\'([^\']*)\')\s*(?:#.*)?$', cfg, re.M)
