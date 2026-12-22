@@ -166,3 +166,29 @@ def test_secret_in_a_json_key_value_pair():
     out = ct.Redactor().apply_structured(raw)
     assert val not in out and json.loads(out)["config"]["api_key"].startswith("[SECRET_")
     assert ct.scan_secrets(out) == []
+
+
+def test_go_escaped_tool_arguments():
+    # Antigravity's tool calls are written by Go's encoding/json, which escapes <, > and &
+    # as \u003c, \u003e and \u0026. Read raw, a key after one of those is glued to the "e"
+    # of "u003e", so no \b rule sees it, and a placeholder put through an escape breaks the JSON.
+    html = f'<code>{FAKE["anthropic"]}</code><span>{FAKE["hf"]}</span><p>jane.doe@acme.io</p><b>Holloway</b> & Partners'
+    go = json.dumps({"Content": html}, separators=(",", ":")).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+    rows = [{"type": "session", "harness": "antigravity", "id": "x"},
+            {"type": "message", "message": {"role": "assistant", "content": "", "toolCalls": [
+                {"id": "c1", "function": {"name": "write_file", "arguments": go}}]}}]
+    text = "\n".join(json.dumps(r) for r in rows) + "\n"
+    assert ct.scan_secrets(text)  # the server gate sees them
+    r = ct.Redactor()
+    out = r.apply_structured(text)
+    assert FAKE["anthropic"] not in out and FAKE["hf"] not in out and "jane.doe@acme.io" not in out
+    assert ct.scan_secrets(out) == []
+    args = json.loads(out.splitlines()[1])["message"]["toolCalls"][0]["function"]["arguments"]
+    assert "\\u003ccode\\u003e" in args  # written back the way Go wrote it
+    assert json.loads(args)["Content"].endswith("<b>Holloway</b> & Partners")
+    out = r.apply_values(out, [("Holloway", "PERSON")], "privacy-filter")
+    args = json.loads(out.splitlines()[1])["message"]["toolCalls"][0]["function"]["arguments"]
+    assert "Holloway" not in args and json.loads(args)["Content"].endswith("<b>[PERSON_1]</b> & Partners")
+    # a model flag of "u0026" can no longer land inside an escape
+    out = ct.Redactor().apply_values(text, [("u0026", "USER")], "privacy-filter")
+    json.loads(json.loads(out.splitlines()[1])["message"]["toolCalls"][0]["function"]["arguments"])

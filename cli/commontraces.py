@@ -207,6 +207,10 @@ class Redactor:
         n = len(prefix)
         spans = sorted(((a - n, b - n, v, r) for a, b, v, r in find(prefix + text) if a >= n),
                        key=lambda s: (s[0], -(s[1] - s[0])))
+        inner = _inner_strings(text)
+        if inner is not None:  # a match that starts or ends inside an escape would cut it in two
+            cuts = _escape_insides(text)
+            spans = [s for s in spans if s[0] not in cuts and s[1] not in cuts]
         out, pos = [], 0
         for start, end, value, rule in spans:
             if start < pos:  # overlaps an earlier, longer match
@@ -216,7 +220,34 @@ class Redactor:
             self.findings.append({"rule": rule["id"], "kind": rule["kind"], "label": rule["label"]})
             pos = end
         out.append(text[pos:])
-        return "".join(out)
+        out = "".join(out)
+        if inner:
+            out = self._apply_inner(out, inner)
+        return out
+
+    def _apply_inner(self, text: str, inner: list[str]) -> str:
+        """text is JSON kept in a string, as written, and inner is its strings decoded. The
+        rules read those, and what they find is replaced in text in each form it can be
+        written in there: as is, with JSON's escapes, and with Go's, which Antigravity's tool
+        calls use (<, > and & as \\u003c, \\u003e and \\u0026). Read only as written, a key
+        right after \\u003e is glued to the "e" and no rule that wants a word boundary sees it."""
+        found = {}
+        for chunk in inner:
+            for _a, _b, value, rule in find(chunk):
+                found.setdefault(value, rule)
+        for value in sorted(found, key=lambda v: (-len(v), v)):
+            rule = found[value]
+            once = json.dumps(value)[1:-1]
+            utf8 = json.dumps(value, ensure_ascii=False)[1:-1]
+            forms = sorted({value, once, utf8, _go_escape(once), _go_escape(utf8)}, key=lambda f: -len(f))
+            rx = re.compile(r"(?:(?<![A-Za-z0-9_\\])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})|(?<=\\\\))(?:"
+                            + "|".join(map(re.escape, forms)) + r")(?![A-Za-z0-9_])")
+            n = len(rx.findall(text))
+            if n:
+                ph = self.placeholder(value, rule["label"], rule["kind"], times=n)
+                text = rx.sub(lambda _m: ph, text)
+                self.findings.append({"rule": rule["id"], "kind": rule["kind"], "label": rule["label"]})
+        return text
 
     def apply_structured(self, text: str) -> str:
         """Redact JSON or JSONL string by string, after decoding escapes. On the
@@ -244,7 +275,10 @@ class Redactor:
         """Finds value as a whole word, so "Ann" doesn't turn "Annotate" into
         "[PERSON_1]otate". Code writes a new line as \\n: a word right after one starts
         a line, though the character before it is a letter."""
-        return re.compile(r"(?:(?<![A-Za-z0-9_])|(?<=\\[nrt]))" + re.escape(value) + r"(?![A-Za-z0-9_])")
+        # In JSON kept as written, a word can stand right after \u003e, and "u0026" in
+        # "\u0026" is part of the "&", not a word.
+        return re.compile(r"(?!(?<=\\)u[0-9a-fA-F]{4})(?:(?<![A-Za-z0-9_])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4}))"
+                          + re.escape(value) + r"(?![A-Za-z0-9_])")
 
     def apply_values(self, text: str, values: list[tuple[str, str]], source: str, everywhere: bool = False) -> str:
         """Replace exact strings wherever they stand as whole words in text a person or
@@ -395,6 +429,7 @@ def _map_strings(o, fn):
 def _strings(o):
     if isinstance(o, str):
         yield o
+        yield from _inner_strings(o) or ()
     elif isinstance(o, list):
         for x in o:
             yield from _strings(x)
@@ -404,8 +439,40 @@ def _strings(o):
             if isinstance(v, str):
                 if not _is_blob(k, v, o):
                     yield f"{k}={v}"
+                    yield from _inner_strings(v) or ()
             else:
                 yield from _strings(v)
+
+
+def _inner_strings(s: str) -> list[str] | None:
+    """The strings of JSON kept in a string, decoded and read as _strings reads them, when
+    the string is JSON with an escape in it. None when it isn't. Tool calls' arguments are
+    kept like this, and when the walk can't write them back byte for byte it reads them
+    as written (see _nested): Go's \\u003e then glues a key to the "e" before it."""
+    if len(s) < 2 or s[0] not in "{[" or s[-1] not in "}]" or "\\" not in s or len(s) > 4_000_000:
+        return None
+    try:
+        o = json.loads(s)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(o, (dict, list)):
+        return None
+    try:
+        return list(_strings(o))
+    except RecursionError:
+        return None
+
+
+_ESCAPE = re.compile(r'\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])')
+
+
+def _escape_insides(s: str) -> set[int]:
+    """Places in JSON text that fall inside an escape, where nothing may start or end."""
+    return {i for m in _ESCAPE.finditer(s) for i in range(m.start() + 1, m.end())}
+
+
+def _go_escape(s: str) -> str:
+    return s.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
 def scan_secrets(text: str) -> list[dict]:
