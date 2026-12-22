@@ -233,4 +233,4 @@ If you see a secret or someone's personal details in a published trace, flag it 
 
 ## License
 
-MIT for the code. Everything published on the site is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).
+The code is under the [MIT + NO US BIG TECH License](LICENSE) ([MITNBT-1.0](https://github.com/seupedro/mitnbt-license)): MIT terms for everyone except ten US tech giants. It is source-available, not open source as the OSI defines it. Versions released before this change stay under MIT. Everything published on the site is [CC0](https://creativecommons.org/publicdomain/zero/1.0/).

@@ -1378,7 +1378,7 @@ def build_wheel() -> tuple[str, bytes]:
         "commontraces.py": CLI_BYTES,
         f"{dist}/METADATA": (f"Metadata-Version: 2.1\nName: commontraces\nVersion: {ver}\n"
                              "Summary: Clean your coding-agent sessions on your own machine and share them on commontraces.org.\n"
-                             "License: MIT\nRequires-Python: >=3.9\n").encode(),
+                             "License: LicenseRef-MITNBT-1.0\nRequires-Python: >=3.9\n").encode(),
         f"{dist}/WHEEL": b"Wheel-Version: 1.0\nGenerator: commontraces\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         f"{dist}/entry_points.txt": b"[console_scripts]\ncommontraces = commontraces:main\n",
     }

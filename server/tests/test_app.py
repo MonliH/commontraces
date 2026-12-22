@@ -856,7 +856,7 @@ def test_for_search_engines():
     assert '<input name="q"' in anon.get("/search").text
     was, A.SOURCE_OK = A.SOURCE_OK, True   # and once it's public, the code is linked
     try:
-        assert f'privacy. commontraces is fully <a href="{A.SOURCE_URL}" target="_blank" rel="noopener">open-source</a>.</p>' in anon.get("/").text  # in a new tab
+        assert f'privacy. The <a href="{A.SOURCE_URL}" target="_blank" rel="noopener">source</a> of commontraces is public.</p>' in anon.get("/").text  # in a new tab
     finally:
         A.SOURCE_OK = was
     # the steps: three ways to install, and the uv one names the package only once it's on PyPI
