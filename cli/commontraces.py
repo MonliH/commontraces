@@ -311,6 +311,9 @@ def find(text: str, kinds=("secret", "pii")):
             yield a, b, v, rule
 
 
+MAX_NAMES = 100  # usernames looked for everywhere in one trace (see spread)
+
+
 class Redactor:
     """Stable placeholders: the same value gets the same [LABEL_n] everywhere."""
 
@@ -432,6 +435,9 @@ class Redactor:
         texts = [PACKED.split(f[2]) for f in fields]  # a short name turns up in packed data by chance
         whole, mine, changed = "\n".join([f[2] for f in fields] + [beside]), {v for v, _label in own}, False
         names = [(v, "USER") for v, ph in self.map.items() if ph.startswith("[USER_") and v not in mine]
+        # Each name is a search through the whole text. A session with more than this many holds a list
+        # of accounts, not people at work; the rest are still replaced in their paths.
+        names = sorted(names, key=lambda x: -self.seen[x[0]][1])[:MAX_NAMES]
         for name, label in sorted({*own, *names}, key=lambda x: (-len(x[0]), x)):
             rx = self.name_rx(name, label, whole, name in mine, self.map.get(name, name))
             n = sum(len(rx.findall(p)) for parts in texts for p in parts[::2]) if rx else 0
@@ -3934,7 +3940,7 @@ def clean_words(words: list[str], trace: str = "", known=(), own=(), scan: bool 
     text = red.apply_secrets(text, [x["value"] for x in known if x["kind"] == "secret" and len(x["value"]) >= 6], "repeated")
     text = red.apply_values(text, [(x["value"], x["placeholder"][1:].rpartition("_")[0]) for x in known
                                    if x["kind"] != "secret" and not x["placeholder"].startswith("[USER_")], "repeated")
-    text = red.spread(red.apply_structured(text), own, trace)
+    text = red.spread(red.apply_structured(text), own, trace if known else "")  # only a known name is judged by the trace
     if scan:
         text = gitleaks_step(red, text)[0]
     return [r["message"]["content"] for r in _lines(text)]

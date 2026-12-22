@@ -169,7 +169,8 @@ class Redactor {
   spread(text, beside = "") {  // beside: more text to judge a name by
     const secrets = [...this.seen].filter(([v, s]) => s.kind === "secret" && v.length >= 8 && /\d/.test(v) && /[A-Za-z]/.test(v))
       .map(([v]) => v).sort((a, b) => b.length - a.length);
-    const names = [...this.map].filter(([, ph]) => ph.startsWith("[USER_")).map(([v]) => v).sort((a, b) => b.length - a.length);
+    const names = [...this.map].filter(([, ph]) => ph.startsWith("[USER_")).map(([v]) => v)
+      .sort((a, b) => this.seen.get(b).times - this.seen.get(a).times).slice(0, 100).sort((a, b) => b.length - a.length);
     if (!secrets.length && !names.length) return text;
     const all = []; mapStrings(text, (t) => (all.push(t), t));
     const whole = [...all, beside].join("\n"), rxs = names.map((v) => [v, nameRx(v, whole, this.map.get(v))]).filter(([, rx]) => rx);

@@ -1,5 +1,5 @@
 """What used to get past the rules, and what they have to leave alone. Every value is made up."""
-import json, os, sys
+import json, time, os, sys
 import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import commontraces as ct
@@ -167,6 +167,19 @@ def test_a_name_the_trace_shows_only_in_a_listing():
     trace = red.spread(red.apply_rules("/home/mariasilva/p\ndrwx 2 mariasilva mariasilva ."))
     assert "mariasilva" not in trace
     assert ct.clean_words(["on mariasilva's box"], trace, red.replaced()) == ["on [USER_1]'s box"]
+
+
+def test_a_list_of_accounts_doesnt_hold_things_up():
+    """The site runs this on what anyone sends: the work can't grow with names times text."""
+    many = " ".join(f"/home/person{i}x/.a" for i in range(3000))
+    t0, looked = time.perf_counter(), []
+    red = ct.Redactor()
+    red.name_rx = lambda *a: looked.append(a[0])
+    red.spread(red.apply_rules(many))
+    assert len(looked) == ct.MAX_NAMES and time.perf_counter() - t0 < 5
+    big = "/home/[USER_1]/.a " * 200_000  # a comment's names aren't looked for in the whole trace
+    t0 = time.perf_counter()
+    assert "person" not in ct.clean_words([many[:4000]], big)[0] and time.perf_counter() - t0 < 5
 
 
 def test_the_inside_of_a_placeholder_is_left_alone():
