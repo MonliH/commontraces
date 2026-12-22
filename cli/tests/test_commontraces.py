@@ -92,6 +92,21 @@ def test_gptme_import():
     # Plain OpenAI-style JSONL (no timestamps) is still read as before.
     o = [{"role":"user","content":"q"},{"role":"assistant","content":"a"}]
     assert ct.detect_and_convert("\n".join(json.dumps(r) for r in o))[0] == "openai-messages"
+    # Timestamped OpenAI-style exports with no gptme `hide`/`pinned` flag keep their system prompt.
+    t = [{"role":"system","content":"Be terse","timestamp":ts},{"role":"user","content":"q","timestamp":ts},
+         {"role":"assistant","content":"a","timestamp":ts}]
+    h, _, msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in t))
+    assert h == "openai-messages" and [m["role"] for m in msgs][0] == "system"
+
+def test_gptme_session_folder(tmp_path):
+    d = tmp_path / "2026-01-01-cool-robot"
+    d.mkdir()
+    log = d / "conversation.jsonl"
+    log.write_text(json.dumps({"role":"user","content":"hi","timestamp":"t"}) + "\n")
+    assert ct.session_folder(str(log)) is None
+    (d / "config.toml").write_text('[chat]\nmodel = "x"\nworkspace = "/home/jane/work/acme"\nname = "n"\n')
+    assert ct.session_folder(str(log)) == "/home/jane/work/acme"
+    assert not ct.folder_allowed(ct.session_folder(str(log)), {"exclude": ["/home/jane/work"]})
 
 def test_gemini_and_openai():
     g = {"messages":[{"type":"user","content":"q"},{"type":"gemini","content":"a","model":"gemini-x","toolCalls":[{"id":"1","name":"ls","args":{},"result":[{"functionResponse":{"response":{"output":"f"}}}]}]}]}

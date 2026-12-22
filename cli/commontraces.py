@@ -2056,10 +2056,13 @@ def from_pi_or_sts(rows):
 
 def is_gptme(rows) -> bool:
     """gptme's conversation.jsonl: one message per row with role, string content
-    and a timestamp, and no "type" (which every other JSONL harness here has)."""
+    and a timestamp, and no "type" (which every other JSONL harness here has).
+    Many chat exporters write the same keys, so also require gptme's own `hide` or
+    `pinned` flag on some row (its prompt rows always carry them)."""
     return bool(rows) and all(
         "type" not in r and r.get("role") in ("system", "user", "assistant")
-        and isinstance(r.get("content"), str) and "timestamp" in r for r in rows)
+        and isinstance(r.get("content"), str) and "timestamp" in r for r in rows) \
+        and any("hide" in r or "pinned" in r for r in rows)
 
 
 def from_gptme(rows):
@@ -3095,6 +3098,19 @@ def session_folder(ref: str) -> str | None:
         except sqlite3.Error:
             return None
         return None
+    if os.path.basename(ref) == "conversation.jsonl":
+        # gptme keeps the workspace in the config.toml beside the log, not in the log.
+        try:
+            with open(os.path.join(os.path.dirname(ref), "config.toml"), encoding="utf-8") as f:
+                cfg = f.read(64 * 1024)
+        except OSError:
+            cfg = ""
+        m = re.search(r'^workspace\s*=\s*("(?:[^"\\]|\\.)*")\s*$', cfg, re.M)
+        if m:
+            try:
+                return str(json.loads(m.group(1))) or None
+            except ValueError:
+                pass
     try:
         with open(ref, "rb") as f:
             head = f.read(256 * 1024).decode("utf-8", "replace")
