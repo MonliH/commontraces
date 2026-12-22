@@ -3066,7 +3066,7 @@ def prep(path: str, use_model: bool | None = None, images: bool | None = None) -
     return out, red, harness
 
 
-CACHE_VERSION = 9  # bump when what is kept about a session changes, so cached entries are redone
+CACHE_VERSION = 10  # bump when what is kept about a session changes, so cached entries are redone
 
 
 # ---------------------------------------------------------------------------
