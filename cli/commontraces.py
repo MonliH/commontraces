@@ -61,7 +61,7 @@ _BR_AREA = "(?:1[1-9]|2[12478]|3[1-578]|4[1-9]|5[1345]|6[1-9]|7[134579]|8[1-9]|9
 
 def _intl_phones() -> str:
     some = "|".join(r"(?:%s)(?:[ .\-()]{0,2}\d){%s}" % x for x in _COUNTRY_DIGITS)
-    return r"(?<![\w.+/\-])\+(?:1[ .\-(]{0,2}[2-9](?:[ .\-()]{0,2}\d){9}|" + some + r")(?![\w\-/]|[ .]?\d)"
+    return r"(?:(?<![\w.+/\-])|(?<=wa\.me/))\+(?:1[ .\-(]{0,2}[2-9](?:[ .\-()]{0,2}\d){9}|" + some + r")(?![\w\-/]|[ .]?\d)"
 
 
 RULES = [
@@ -367,8 +367,8 @@ class Redactor:
         """Why a string a model flagged isn't replaced, or None when it is."""
         if len(value) < 3:
             return "under 3 characters"
-        if PLACEHOLDER.search(value) or re.search(r"\[[A-Z][A-Z_]*\d*$|^[A-Z_]*_\d+\]", value):
-            return "already a placeholder"  # or cut through one, like "/home/[USER_"
+        if PLACEHOLDER.search(value) or re.search(r"\[[A-Z][A-Z_]*\d*$|^[A-Z_]*_\d+\]|^[A-Z][A-Z_]*_\d+$", value):
+            return "already a placeholder"  # or cut through one, like "/home/[USER_", or its inside, "USER_1"
         return None
 
     @staticmethod
@@ -464,7 +464,7 @@ class Redactor:
         # is used as a person's: as an owner in `ls -l`, or in one of the places above.
         at = f"(?:{n}|{re.escape(ph)})"
         home = (sure(at), r"[/\\]home[/\\]+" + at + r"[/\\]+\.", r"(?<![\w.\-])/Users/" + at, r"[A-Za-z]:\\+Users\\+" + at,
-                r"(?<!\S)" + n + " +" + n + r"(?!\S)")
+                r"(?<![^\s\"])" + at + " +" + at + r"(?!\S)")
         if not mine and not re.search("|".join(home), whole):
             return None
         return re.compile(r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))" + n + r"(?![A-Za-z0-9])", re.I)

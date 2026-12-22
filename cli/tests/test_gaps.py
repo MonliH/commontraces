@@ -32,7 +32,7 @@ LEAKS = [  # what it is, the text, what mustn't be in it afterwards
     ("ip and a full stop", "The server is 93.184.216.34.", "93.184.216.34"), ("phone and a full stop", "Call me at 415-555-0182.", "415-555-0182"),
     # phones outside North America, and with nothing between the digits
     ("+1", "call +14155550182", "4155550182"), ("+55", "+55 11 98765-4321", "98765"), ("+55 together", "+5511987654321", "987654321"),
-    ("wa.me", "https://wa.me/5511987654321", "987654321"), ("Brazil", "(11) 98765-4321", "98765"), ("Brazil, landline", "(11) 3456-7890", "3456"),
+    ("wa.me", "https://wa.me/5511987654321", "987654321"), ("wa.me with a plus", "https://wa.me/+5511987654321", "987654321"), ("Brazil", "(11) 98765-4321", "98765"), ("Brazil, landline", "(11) 3456-7890", "3456"),
     ("+44", "+44 20 7946 0958", "7946"), ("+33", "+33 6 12 34 56 78", "34 56"), ("+49", "+49 30 901820123", "901820123"),
     # numbers for people, companies and accounts, by their check digits
     ("CPF", "cpf 529.982.247-25", "529.982"), ("CPF, digits", "CPF: 52998224725", "52998224725"), ("CNPJ", "11.222.333/0001-81", "11.222"),
@@ -160,6 +160,19 @@ CLEANED = ["ask [PERSON_1] about [USER_1]'s laptop", "mail [EMAIL_1] or [EMAIL_8
 def test_the_title_and_notes_follow_the_trace():
     assert ct.clean_words(WORDS, BESIDE, KNOWN) == CLEANED
     assert ct.clean_words(["fix the login \\n page", ""], BESIDE, KNOWN) == ["fix the login \\n page", ""]
+
+
+def test_a_name_the_trace_shows_only_in_a_listing():
+    red = ct.Redactor()
+    trace = red.spread(red.apply_rules("/home/mariasilva/p\ndrwx 2 mariasilva mariasilva ."))
+    assert "mariasilva" not in trace
+    assert ct.clean_words(["on mariasilva's box"], trace, red.replaced()) == ["on [USER_1]'s box"]
+
+
+def test_the_inside_of_a_placeholder_is_left_alone():
+    """The model tags "EMAIL_1" in "[EMAIL_1]" now and then, which became "[[EMAIL_2]]"."""
+    text = json.dumps({"type": "message", "message": {"role": "user", "content": "mail [EMAIL_1]"}}) + "\n"
+    assert ct.Redactor().apply_values(text, [("EMAIL_1", "EMAIL")], "privacy-filter") == text
 
 
 def test_upload_cleans_the_title_and_notes(tmp_path, monkeypatch):

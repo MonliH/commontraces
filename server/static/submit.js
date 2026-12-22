@@ -90,7 +90,7 @@ function nameRx(name, whole, ph) {
   // /home/settings may be a page of a site: a home folder has dotfiles, or its name is used as a person's
   const at = `(?:${n}|${quoteRx(ph)})`;  // the paths in whole have been cleaned already
   const home = [sure(at), `[/\\\\]home[/\\\\]+${at}[/\\\\]+\\.`, `(?<![\\w.\\-])/Users/${at}`, `[A-Za-z]:\\\\+Users\\\\+${at}`,
-    `(?<!\\S)${n} +${n}(?!\\S)`];
+    `(?<![^\\s"])${at} +${at}(?!\\S)`];
   if (!new RegExp(home.join("|")).test(whole)) return null;
   return new RegExp(`(?:(?<![A-Za-z0-9])|(?<=\\\\[nrt])|(?<=%[0-9A-Fa-f]{2}))${n}(?![A-Za-z0-9])`, "gi");
 }
@@ -195,7 +195,7 @@ class Redactor {
     vals = [...new Map(vals.map((v) => [v[0].trim(), v])).values()].sort((a, b) => b[0].length - a[0].length);
     for (const [raw, label] of vals) {
       const v = raw.trim();
-      if (v.length < 3 || /\[[A-Z_]+_\d+\]/.test(v)) continue;
+      if (v.length < 3 || /\[[A-Z_]+_\d+\]|^[A-Z][A-Z_]*_\d+$/.test(v)) continue;  // or a placeholder's inside
       // The text is JSON: a value with a new line or a quote in it is written there with its escapes.
       const quote = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), written = JSON.stringify(v).slice(1, -1);
       // whole words only, so "Ann" doesn't turn "Annotate" into "[PERSON_1]otate". In JSON a new
