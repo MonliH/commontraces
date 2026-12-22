@@ -2054,6 +2054,39 @@ def from_pi_or_sts(rows):
     return msgs, model, harness
 
 
+def is_gptme(rows) -> bool:
+    """gptme's conversation.jsonl: one message per row with role, string content
+    and a timestamp, and no "type" (which every other JSONL harness here has)."""
+    return bool(rows) and all(
+        "type" not in r and r.get("role") in ("system", "user", "assistant")
+        and isinstance(r.get("content"), str) and "timestamp" in r for r in rows)
+
+
+def from_gptme(rows):
+    """gptme stores tool output as system messages after the assistant's reply, and
+    its prompt and injected context as hidden system messages. The hidden rows are
+    left out, as are system rows before the first reply (the prompt). Tool calls stay
+    in the assistant's text, written as gptme's code blocks or tool calls."""
+    msgs, model, replied = [], None, False
+    for r in rows:
+        if r.get("hide"):
+            continue
+        role, content = r["role"], r["content"]
+        meta = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
+        if role == "assistant":
+            replied = True
+            model = meta.get("model") or model
+            msgs.append(_msg("assistant", content, model=meta.get("model")))
+        elif role == "system":
+            if replied:
+                msgs.append(_msg("tool", content, toolCallId=r.get("call_id")))
+        else:
+            m = _msg("user", content)
+            if m["content"]:
+                msgs.append(m)
+    return msgs, model
+
+
 def from_openai_messages(items):
     msgs, model = [], None
     for m in items:
@@ -2098,6 +2131,8 @@ def _detect(raw: str):
         if "message" in types and any(r.get("type") == "session" for r in rows):
             msgs, model, harness = from_pi_or_sts(rows)
             return (harness or "pi", model, msgs)
+        if is_gptme(rows):
+            return ("gptme",) + _swap(from_gptme(rows))
         if all("role" in r for r in rows):
             return ("openai-messages",) + _swap(from_openai_messages(rows))
         if any(r.get("type") == "message" and isinstance(r.get("payload"), dict) for r in rows) or \
@@ -2946,6 +2981,8 @@ SOURCES = {
     "gemini-cli": [f"{HOME}/.gemini/tmp/*/chats/*.json"],
     "qwen-code": [f"{HOME}/.qwen/projects/*/chats/*.jsonl"],
     "pi": [f"{HOME}/.pi/agent/sessions/**/*.jsonl"],
+    "gptme": [(os.environ.get("GPTME_LOGS_HOME") or (os.environ.get("XDG_DATA_HOME") or f"{HOME}/.local/share")
+               + "/gptme/logs") + "/*/conversation.jsonl"],
     "factory-droid": [f"{HOME}/.factory/sessions/**/*.jsonl"],
     "copilot-cli": [f"{HOME}/.copilot/session-state/**/*.jsonl"],
     "gemini-cli-log": [f"{HOME}/.gemini/tmp/*/chats/*.jsonl"],

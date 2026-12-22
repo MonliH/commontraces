@@ -73,6 +73,26 @@ def test_codex_import():
     assert [m["role"] for m in msgs] == ["user","assistant","tool","assistant"]
     assert msgs[1]["toolCalls"][0]["id"] == "c1"
 
+def test_gptme_import():
+    ts = "2026-01-01T00:00:00"
+    rows = [
+      {"role":"system","content":"You are gptme. AGENTS.md says secret stuff","timestamp":ts,"hide":True,"pinned":True},
+      {"role":"system","content":"Context: project files","timestamp":ts,"hide":True},
+      {"role":"user","content":"list the files","timestamp":ts},
+      {"role":"assistant","content":"```shell\nls\n```","timestamp":ts,"metadata":{"model":"anthropic/claude-x"}},
+      {"role":"system","content":"Ran command: `ls`\na.txt","timestamp":ts,"call_id":"c1"},
+      {"role":"system","content":"Lessons matched","timestamp":ts,"hide":True},
+      {"role":"assistant","content":"There is one file.","timestamp":ts},
+    ]
+    h, model, msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in rows))
+    assert h == "gptme" and model == "anthropic/claude-x"
+    assert [m["role"] for m in msgs] == ["user","assistant","tool","assistant"]
+    assert msgs[2]["toolCallId"] == "c1"
+    assert not any("secret" in m["content"] or "Lessons" in m["content"] for m in msgs)
+    # Plain OpenAI-style JSONL (no timestamps) is still read as before.
+    o = [{"role":"user","content":"q"},{"role":"assistant","content":"a"}]
+    assert ct.detect_and_convert("\n".join(json.dumps(r) for r in o))[0] == "openai-messages"
+
 def test_gemini_and_openai():
     g = {"messages":[{"type":"user","content":"q"},{"type":"gemini","content":"a","model":"gemini-x","toolCalls":[{"id":"1","name":"ls","args":{},"result":[{"functionResponse":{"response":{"output":"f"}}}]}]}]}
     h, model, msgs = ct.detect_and_convert(json.dumps(g))
