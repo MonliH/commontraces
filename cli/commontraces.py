@@ -297,6 +297,125 @@ class Redactor:
                 changed = True
         return _put_back(rows, texts) if changed else text
 
+    @staticmethod
+    def identity_rx(value: str):
+        """Case-insensitive match on Unicode non-letter boundaries (catches filenames,
+        domains and subdomains without cutting into ordinary words)."""
+        parts = value.split()
+        core = r"[._\-\s]+".join(re.escape(p) for p in parts) if len(parts) > 1 else re.escape(value)
+        return re.compile(r"(?:(?<![^\W\d_])|(?<=\\[nrt]))" + core + r"(?![^\W\d_])", re.IGNORECASE)
+
+    def apply_identity(self, text: str, identity: list[tuple[str, str]] | None = None) -> str:
+        """Redact the local user's OS/git identity inside text, filenames and domains."""
+        skip = {n.lower() for n in structural_names(text)} | _IDENTITY_SKIP | NOT_PEOPLE
+        todo = sorted({(v.strip(), l) for v, l in (local_identity() if identity is None else identity) if v and v.strip()},
+                      key=lambda x: (-len(x[0]), x))
+        todo = [(v, l) for v, l in todo if not self.unsafe_value(v) and v.lower() not in skip]
+        if not todo:
+            return text
+        rows, fields = _text_fields(text)
+        keep = re.compile(f"({PACKED.pattern[1:-1]}|{PLACEHOLDER.pattern})")
+        texts, by_lower, changed = [keep.split(s) for _, _, s in fields], {k.lower(): k for k in self.map}, False
+        for value, label in todo:
+            rx, low, ph, key, total = self.identity_rx(value), (None if " " in value else value.lower()), None, None, 0
+            for parts in texts:
+                for j in range(0, len(parts), 2):
+                    if (low and low not in parts[j].lower()) or not rx.search(parts[j]):
+                        continue
+                    if ph is None:
+                        key = by_lower.get(value.lower(), value)
+                        ph = self.placeholder(key, label, times=0)
+                        by_lower.setdefault(key.lower(), key)
+                    parts[j], c = rx.subn(lambda _m: ph, parts[j])
+                    total += c
+            if total:
+                self.seen[key][1] += total
+                self.findings.append({"rule": "local_identity", "kind": "pii", "label": label})
+                texts, changed = [keep.split("".join(p)) for p in texts], True
+        return _put_back(rows, ["".join(p) for p in texts]) if changed else text
+
+
+_IDENTITY_SKIP = {u.lower() for u in GENERIC_USERS} | {
+    "owner", "guest", "laptop", "desktop", "macbook", "apple", "windows", "linux", "macos", "default", "developer",
+    "student", "work", "home", "code", "test", "main", "local", "staff", "office", "studio", "build", "server",
+    "client", "public", "master", "system", "administrator", "docker", "python",
+    "person", "email", "secret", "address", "phone", "token", "company", "domain", "private", "card", "password",
+    "cookie", "webhook", "account", "birthdate",
+}
+_GENERIC_FULL_NAMES = {
+    "system administrator", "default user", "github actions", "linux user", "macbook pro", "macbook air",
+    "nix build user", "guest user", "local user", "test user", "admin user",
+}
+
+
+def _git_user_config() -> tuple[str | None, str | None]:
+    """Read global git user.name/email without spawning git (avoids macOS CLT popups)."""
+    xdg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+    paths = [os.environ["GIT_CONFIG_GLOBAL"]] if os.environ.get("GIT_CONFIG_GLOBAL") else [
+        os.path.join(xdg, "git", "config"), os.path.join(HOME, ".gitconfig")]
+    found: dict[str, str] = {}
+    for path in paths:
+        try:
+            in_user = False
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    s = line.strip()
+                    if not s or s[0] in "#;":
+                        continue
+                    if s[0] == "[" and s[-1] == "]":
+                        in_user = s[1:-1].strip().lower() == "user"
+                    elif in_user and "=" in s:
+                        k, v = (x.strip() for x in s.split("=", 1))
+                        v = v[1:-1] if len(v) >= 2 and v[0] == v[-1] == '"' else re.split(r"\s+[#;]", v, maxsplit=1)[0].strip()
+                        if k.lower() in ("name", "email") and v:
+                            found[k.lower()] = v
+        except OSError:
+            pass
+    return found.get("name"), found.get("email")
+
+
+def local_identity() -> list[tuple[str, str]]:
+    """Harvest the local user's OS username, full name and global git identity."""
+    import unicodedata
+    out: dict[tuple[str, str], tuple[str, str]] = {}
+
+    def add(val: str, label: str) -> None:
+        v = val.strip()
+        if v and v.lower() not in _IDENTITY_SKIP and v.lower() not in NOT_PEOPLE:
+            out.setdefault((v.lower(), label), (v, label))
+
+    def add_user(val: str) -> None:
+        v = val.strip()
+        if len(v) >= (5 if v.isalpha() else 4):  # avoid 4-letter words like mark/will/work/line
+            add(v, "USER")
+
+    def add_name(name: str) -> None:
+        name = re.sub(r"\s+", " ", name).strip()
+        if len(name.split()) < 2 or len(name) < 4 or name.lower() in _GENERIC_FULL_NAMES:
+            return
+        add(name, "PERSON")
+        folded = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+        joined = re.sub(r"[^A-Za-z]", "", folded).lower()
+        if len(joined) >= 7:
+            add(joined, "USER")
+
+    for v in (os.environ.get("USER"), os.environ.get("USERNAME"), os.path.basename(os.path.normpath(HOME))):
+        if v:
+            add_user(v)
+    try:
+        import pwd
+        pw = pwd.getpwuid(os.getuid())
+        add_user(pw.pw_name)
+        add_name((pw.pw_gecos or "").split(",", 1)[0])
+    except (ImportError, KeyError, OSError):
+        pass
+    git_name, git_email = _git_user_config()
+    if git_name:
+        add_name(git_name)
+    if git_email and "@" in git_email and CHECKS["not_example"](git_email):
+        add(git_email, "EMAIL")
+    return list(out.values())
+
 
 _WHOLE = object()
 
@@ -3021,6 +3140,7 @@ def prep(path: str, use_model: bool | None = None, images: bool | None = None) -
     sts = to_sts(harness, model, msgs)  # convert first: drops cwd, ids, metadata
     red = Redactor()
     out = red.apply_structured(sts)
+    out = red.apply_identity(out)
     out, red.gitleaks = gitleaks_step(red, out)  # secrets the rules have no pattern for
     out, red.model = model_step(red, out, use_model)  # it doesn't read a picture's bytes (see PACKED)
     return out, red, harness

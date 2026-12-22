@@ -19,5 +19,6 @@ def _a_machine_of_its_own(tmp_path_factory, monkeypatch):
     def nowhere(name):
         raise RuntimeError(f"couldn't look up {name} on Hugging Face (tests don't use the network)")
     monkeypatch.setattr(ct, "_hub_files", nowhere)
+    monkeypatch.setattr(ct, "local_identity", lambda: [])  # tests don't depend on the host user's name or git config
     ct._PLANS.clear()
     ct._GITLEAKS_TRIED.clear()
