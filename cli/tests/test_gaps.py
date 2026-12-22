@@ -147,3 +147,31 @@ def test_reminders_around_a_tools_result():
     middle = "a\n" + REMINDER + "\nb"  # it may be in the file the tool read
     assert tool(middle) == middle and tool("  x \n") == "  x \n"
     assert tool("<system-reminder>" * 50_000) == "<system-reminder>" * 50_000
+
+
+WORDS = ["ask Nina Park about mariasilva's laptop", "mail nina@acme.io or bob@acme.io, 415-555-0182, Tr0ub4dor3x, settings"]
+KNOWN = [{"value": "Nina Park", "placeholder": "[PERSON_1]", "kind": "pii"}, {"value": "mariasilva", "placeholder": "[USER_1]", "kind": "pii"},
+         {"value": "nina@acme.io", "placeholder": "[EMAIL_1]", "kind": "pii"}, {"value": "Tr0ub4dor3x", "placeholder": "[SECRET_4]", "kind": "secret"},
+         {"value": "settings", "placeholder": "[USER_2]", "kind": "pii"}]
+BESIDE = "/home/[USER_1]/.ssh src/home/[USER_2]/a.ts [PERSON_1] [EMAIL_1] [EMAIL_7] [SECRET_4]"
+CLEANED = ["ask [PERSON_1] about [USER_1]'s laptop", "mail [EMAIL_1] or [EMAIL_8], [PHONE_1], [SECRET_4], settings"]
+
+
+def test_the_title_and_notes_follow_the_trace():
+    assert ct.clean_words(WORDS, BESIDE, KNOWN) == CLEANED
+    assert ct.clean_words(["fix the login \\n page", ""], BESIDE, KNOWN) == ["fix the login \\n page", ""]
+
+
+def test_upload_cleans_the_title_and_notes(tmp_path, monkeypatch):
+    f, sent = tmp_path / "s.jsonl", []
+    rows = [{"type": "user", "sessionId": "s", "uuid": "1", "message": {"role": "user", "content": "mail nina@acme.io, " + "then fix it"}},
+            {"type": "assistant", "sessionId": "s", "uuid": "2", "message": {"id": "m", "role": "assistant", "content": [{"type": "text", "text": "ok"}]}}]
+    f.write_text("\n".join(json.dumps(r) for r in rows))
+    monkeypatch.setattr(ct, "upload_draft", lambda site, tok, content, title, notes="", outcome="", anonymous=False:
+                        (sent.append((title, notes)), {"id": 1, "review_url": "u"})[1])
+    monkeypatch.setattr(ct, "remind_uploaded", lambda *_: None)
+    monkeypatch.setattr(ct, "record_upload", lambda *_: None)
+    said = []
+    r = ct.upload_one("http://x", "tok", str(f), title="mail nina@acme.io", notes="bob@acme.io knows", yes=True, interactive=False, out=said.append, force=True)
+    assert sent == [("mail [EMAIL_1]", "[EMAIL_2] knows")] and r["title"] == "mail [EMAIL_1]"
+    assert any("title and the notes" in x for x in said) and not any("bob@" in x for x in said)

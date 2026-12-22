@@ -330,7 +330,10 @@ def render(request: Request, name: str, c, **ctx):
                uv_install=uv_install(request),
                mail_on=mail.on(), counting=telemetry.on(),
                path=request.url.path)
-    return tpl.TemplateResponse(request, name, ctx)
+    r = tpl.TemplateResponse(request, name, ctx)
+    if u:  # it may show drafts, an email or a csrf token: no copy of it is kept
+        r.headers["Cache-Control"] = "private, no-store"
+    return r
 
 
 def uv_install(request: Request) -> str:
@@ -569,7 +572,7 @@ def raw(request: Request, iid: int = Depends(item_ref)):
         if not src.startswith("/"):
             return RedirectResponse(src, 302)
         return PlainTextResponse(content_of(it), media_type="application/x-ndjson",
-                                 headers={"Content-Disposition": f'attachment; filename="{name}"'})
+                                 headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": storage.cache_control(it["blob_key"])})
 
 
 @app.get("/item/{iid}", response_class=HTMLResponse)
@@ -1551,6 +1554,18 @@ def take_upload(u, key: str) -> str:
         raise HTTPException(400, "the file isn't UTF-8 text")
 
 
+def clean_words(request: Request, words: list[str], what: str, trace: str = "") -> list[str]:
+    """What a person wrote beside a trace, ready to be public: refused with a secret in it, like
+    the trace itself, and with emails, phones and the like replaced. The cli and the upload page
+    do the same before sending; this is for the ones that didn't."""
+    rows = "\n".join(json.dumps({"type": "message", "message": {"role": "user", "content": w}}) for w in words if w)
+    found = ct.scan_secrets(rows) or (ct.gitleaks_left(rows + "\n") if any(w and w not in trace for w in words) else None)
+    if found:
+        request.scope["tel_why"] = "secrets (words)"
+        raise HTTPException(422, f"{what} looks like it has a secret in it ({', '.join(sorted({h['rule'] for h in found}))}). Take it out and try again.")
+    return ct.clean_words(words, trace)
+
+
 @app.post("/api/draft")
 async def api_draft(request: Request):
     declared = request.headers.get("content-length", "")
@@ -1588,7 +1603,8 @@ async def api_draft(request: Request):
         if leftover:
             request.scope["tel_why"] = "secrets (rules)"
             lines = sorted({h["line"] for h in leftover})[:10]
-            raise HTTPException(422, f"this still looks like it has secrets ({', '.join(sorted({h['rule'] for h in leftover}))}) on lines {lines}. Redact them and try again.")
+            raise HTTPException(422, f"this still looks like it has secrets ({', '.join(sorted({h['rule'] for h in leftover}))}) on lines {lines}. "
+                                     "Redact them and try again. An older cli may not know all of these: run `commontraces update`, then clean the session again.")
         # None where gitleaks isn't installed. It runs here and not in another thread: the
         # database connection this request holds belongs to this thread until the `with` ends.
         found = ct.gitleaks_left(content)
@@ -1602,6 +1618,7 @@ async def api_draft(request: Request):
                                                            for h in found[:500]]},
                                     status_code=422)
             raise HTTPException(422, msg)
+        title, notes = clean_words(request, [title, str(d.get("notes") or "")[:4000]], "the title or the notes", content)
         harness = model = prompts = None
         n_msgs = n_tools = n_images = n_turns = n_tokens = 0
         search_text = content[:100_000]
@@ -1643,7 +1660,7 @@ async def api_draft(request: Request):
         new = c.execute("""insert into items(pid, user_id, kind, title, notes, outcome, harness, model, blob_key, bytes, search_text,
             n_msgs, n_tools, sha, created, anonymous, n_images, prompts, auto, n_turns, n_tokens)
             values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) returning id, pid""",
-            (dblib.new_pid(), u["id"], kind, title, str(d.get("notes") or "")[:4000], outcome, harness, model, key, len(content.encode()),
+            (dblib.new_pid(), u["id"], kind, title[:200], notes, outcome, harness, model, key, len(content.encode()),
              search_text.replace("\x00", ""), n_msgs, n_tools, sha, time.time(),
              int(d.get("anonymous") is True), n_images, prompts, int(auto), n_turns, n_tokens)).fetchone()
         if auto and not u["auto_from"]:
@@ -1801,7 +1818,7 @@ def comment(request: Request, iid: int = Depends(item_ref), text: str = Form(...
             csrf: str = Form("")):
     with db() as c:
         u = require_user(request, c, csrf)
-        it = c.execute("select id from items where id=? and published is not null and dead=0", (iid,)).fetchone()
+        it = c.execute("select id, blob_key from items where id=? and published is not null and dead=0", (iid,)).fetchone()
         if not it:
             raise HTTPException(404)
         text = text.strip()[:5000]
@@ -1809,8 +1826,8 @@ def comment(request: Request, iid: int = Depends(item_ref), text: str = Form(...
             return RedirectResponse(path_of(c, iid), 303)
         if limited(f"comment:{u['id']}", 20, 3600):
             raise HTTPException(429, "slow down a little: 20 comments an hour")
-        if ct.scan_secrets(text):
-            raise HTTPException(422, "that comment looks like it contains a secret")
+        if clean_words(request, [text], "that comment") != [text]:  # the numbers go on from the trace's own
+            text = clean_words(request, [text], "that comment", content_of(it))[0]
         st = int(step) if step.isdigit() else None
         vd = verdict if verdict in ("good", "bad", "fix") else None
         c.execute("insert into comments(item_id, user_id, step, verdict, text, created) values(?,?,?,?,?,?)",

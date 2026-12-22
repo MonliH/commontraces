@@ -166,19 +166,30 @@ class Redactor {
   }
   // The rules know a password by the address it stands in, and a username by the path. Take
   // them out where they stand with nothing beside them, too.
-  spread(text) {
+  spread(text, beside = "") {  // beside: more text to judge a name by
     const secrets = [...this.seen].filter(([v, s]) => s.kind === "secret" && v.length >= 8 && /\d/.test(v) && /[A-Za-z]/.test(v))
       .map(([v]) => v).sort((a, b) => b.length - a.length);
     const names = [...this.map].filter(([, ph]) => ph.startsWith("[USER_")).map(([v]) => v).sort((a, b) => b.length - a.length);
     if (!secrets.length && !names.length) return text;
     const all = []; mapStrings(text, (t) => (all.push(t), t));
-    const whole = all.join("\n"), rxs = names.map((v) => [v, nameRx(v, whole, this.map.get(v))]).filter(([, rx]) => rx);
+    const whole = [...all, beside].join("\n"), rxs = names.map((v) => [v, nameRx(v, whole, this.map.get(v))]).filter(([, rx]) => rx);
     const fixed = (k, depth) => !depth && (k === "type" || k === "role");  // "user" is a role, not a person
     return mapStrings(text, (t) => {
       for (const v of secrets) if (t.includes(v)) { const parts = t.split(v); t = parts.join(this.ph(v, "SECRET", "secret", parts.length - 1)); }
       if (!rxs.length) return t;
       return t.split(PACKED_RUN).map((p, i) => i % 2 ? p : rxs.reduce((x, [v, rx]) => x.replace(rx, () => this.ph(v, "USER")), p)).join("");
     }, fixed);
+  }
+  // The title and notes go public with the trace, and are written by hand. The same value gets
+  // the placeholder it has in the trace, and new ones number on from there.
+  words(list, trace) {
+    for (const [, label, n] of trace.matchAll(/\[([A-Z][A-Z_]*)_(\d+)\]/g)) this.counts[label] = Math.max(this.counts[label] || 0, +n);
+    const known = [...this.map].filter(([v, ph]) => this.seen.get(v).kind !== "secret" && !ph.startsWith("[USER_"))
+      .map(([v, ph]) => [v, ph.replace(/^\[|_\d+\]$/g, "")]);
+    return list.map((w) => {
+      const row = JSON.stringify({ type: "message", message: { role: "user", content: w } });
+      return JSON.parse(this.spread(this.applyStructured(this.applyValues(row, known)), trace)).message.content;
+    });
   }
   applyValues(text, vals) {
     vals = [...new Map(vals.map((v) => [v[0].trim(), v])).values()].sort((a, b) => b[0].length - a[0].length);
@@ -406,7 +417,7 @@ function holdPictures(text) {
 }
 const putPictures = (text, held) => text.replace(/<picture (\d+), kept as it is>/g, (m, n) => held[n - 1] ?? m);
 
-let fileText = "", pictures = [];
+let fileText = "", pictures = [], redactor = null;
 const status = (s) => ($("status").textContent = s);
 $("file").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return;
@@ -423,6 +434,7 @@ $("redact").addEventListener("click", async () => {
     const r = new Redactor();
     const [body, held] = holdPictures(text);
     pictures = held;
+    redactor = r;
     let out = r.spread(r.applyStructured(body));
     if ($("use-model")?.checked) {
       try { out = r.applyValues(out, await modelValues(out, status)); }
@@ -445,6 +457,7 @@ $("save").addEventListener("click", async () => {
   $("err").textContent = ""; $("save").disabled = true;
   try {
     const headers = { "Content-Type": "application/json", "X-CSRF": root.dataset.csrf };
+    [$("title").value, $("notes").value] = redactor.words([$("title").value, $("notes").value], $("out").value);
     const meta = { title: $("title").value, notes: $("notes").value, outcome: $("outcome").value, kind: $("kind").value, show_secrets: true };
     const content = putPictures($("out").value, pictures);
     const file = new Blob([content], { type: "application/x-ndjson" });

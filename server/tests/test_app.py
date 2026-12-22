@@ -272,6 +272,29 @@ json.dump(out, sys.stdout)
     assert fake not in a.get(f"/item/{r.json()['id']}.jsonl").text
 
 
+def test_words_beside_a_trace_are_checked_too():
+    """The title, the notes and a comment go public as the trace does. People write them
+    after the trace was cleaned, so nothing else has read them."""
+    a, ca = client("wordy")
+    send = lambda **kw: a.post("/api/draft", json={"title": "fix the login", "content": trace("mail nina@acme.io about it, words"), **kw}, headers={"X-CSRF": ca})
+    key = "ghp" + "_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    for kw in ({"notes": "it broke with " + key}, {"title": "why " + key + " fails"}):
+        r = send(**kw)
+        assert r.status_code == 422 and "the title or the notes" in r.json()["error"] and key not in r.text
+    r = send(content=trace("write to [EMAIL_1], please"), title="ask bob@acme.io", notes="call +5511987654321 or bob@acme.io")
+    assert r.status_code == 200, r.text
+    iid = r.json()["id"]
+    page = a.get(f"/item/{iid}")
+    assert "ask [EMAIL_2]" in page.text and "call [PHONE_1] or [EMAIL_2]" in page.text and "bob@" not in page.text
+    assert page.headers["cache-control"] == a.get(f"/item/{iid}.jsonl").headers["cache-control"] == "private, no-store"
+    a.post(f"/item/{iid}/publish", data={"csrf": ca, "ack": "yes"})
+    say = lambda text: a.post(f"/item/{iid}/comment", data={"csrf": ca, "text": text}, follow_redirects=False).status_code
+    assert say("the key is " + key) == 422 and say("ask joe@acme.io") == 303 and say("step 2 is wrong") == 303
+    page = TestClient(A.app).get(f"/item/{iid}")
+    assert "ask [EMAIL_2]" in page.text and "joe@" not in page.text and "step 2 is wrong" in page.text
+    assert "cache-control" not in page.headers  # nobody is logged in: nothing on it is private
+
+
 def test_signing_up_means_agreeing_to_the_terms():
     """The form has a box to tick, the site refuses a sign-up without it, and the account
     keeps which version of the terms its owner agreed to, and when."""

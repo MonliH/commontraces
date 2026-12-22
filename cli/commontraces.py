@@ -420,16 +420,17 @@ class Redactor:
                 changed = True
         return _put_back(rows, texts) if changed else text
 
-    def spread(self, text: str, own=()) -> str:
+    def spread(self, text: str, own=(), beside: str = "") -> str:
         """The rules know a password by the address it stands in, and a username by the path.
         Both turn up again with nothing beside them: `mysql -p...`, `ls -l`, a prompt, a
         project's folder. Take them out there too. own is what this machine knows about the
-        person using it, [(value, label)] (see own_names)."""
+        person using it, [(value, label)] (see own_names). beside is more text to judge a name
+        by, which is not changed."""
         text = self.apply_secrets(text, [v for v, (kind, _n) in self.seen.items() if kind == "secret" and len(v) >= 8
                                          and any(c.isdigit() for c in v) and any(c.isalpha() for c in v)], "repeated")
         rows, fields = _text_fields(text, True)
         texts = [PACKED.split(f[2]) for f in fields]  # a short name turns up in packed data by chance
-        whole, mine, changed = "\n".join(f[2] for f in fields), {v for v, _label in own}, False
+        whole, mine, changed = "\n".join([f[2] for f in fields] + [beside]), {v for v, _label in own}, False
         names = [(v, "USER") for v, ph in self.map.items() if ph.startswith("[USER_") and v not in mine]
         for name, label in sorted({*own, *names}, key=lambda x: (-len(x[0]), x)):
             rx = self.name_rx(name, label, whole, name in mine, self.map.get(name, name))
@@ -3918,6 +3919,27 @@ def write_review(cleaned: str, text: str, info: dict) -> str:
     return dest
 
 
+def clean_words(words: list[str], trace: str = "", known=(), own=(), scan: bool = False) -> list[str]:
+    """Clean what goes public beside a trace: its title, its notes, a comment. People write
+    these by hand after the trace was cleaned, so nothing else has read them. trace is the
+    cleaned trace, so the numbers go on from the ones in it; known is what cleaning it
+    replaced (see Redactor.replaced), so the same name gets the same placeholder. scan also
+    asks gitleaks, where it can run."""
+    red = Redactor()
+    for x in known:
+        red.map[x["value"]], red.seen[x["value"]] = x["placeholder"], [x["kind"], 0]
+    for lab, n in re.findall(r"\[([A-Z][A-Z_]*)_(\d+)\]", trace):
+        red.counts[lab] = max(red.counts.get(lab, 0), int(n))
+    text = "\n".join(json.dumps({"type": "message", "message": {"role": "user", "content": w}}, ensure_ascii=False) for w in words) + "\n"
+    text = red.apply_secrets(text, [x["value"] for x in known if x["kind"] == "secret" and len(x["value"]) >= 6], "repeated")
+    text = red.apply_values(text, [(x["value"], x["placeholder"][1:].rpartition("_")[0]) for x in known
+                                   if x["kind"] != "secret" and not x["placeholder"].startswith("[USER_")], "repeated")
+    text = red.spread(red.apply_structured(text), own, trace)
+    if scan:
+        text = gitleaks_step(red, text)[0]
+    return [r["message"]["content"] for r in _lines(text)]
+
+
 def redact_file(path: str, values: list[str], label: str = "PRIVATE") -> dict:
     """Replace strings everywhere in a cleaned file, the way the cleaning itself does:
     whole words, inside tool arguments too, with placeholders numbered on from the
@@ -4348,6 +4370,11 @@ def upload_one(site: str, tok: str, target: str, *, title: str | None = None, no
     title = title or (_ask(f"Title [{r['suggested_title']}]: ", r["suggested_title"]) if interactive else r["suggested_title"])
     if len((title or "").strip()) < 4:
         return stop("give it a title of a few words with --title")
+    said = (title.strip(), notes)
+    title, notes = clean_words([title.strip(), notes], r["text"], r["redacted"], own_names(), scan=True)
+    if (title, notes) != said:
+        out("Replaced private details in the " + " and the ".join(w for w, a, b in zip(("title", "notes"), said, (title, notes)) if a != b)
+            + f". The title is now: {title[:120]}")
     d = upload_draft(site, tok, r["text"], title.strip()[:120], notes, outcome, anonymous=anonymous,
                      **({"auto": True} if auto else {}))
     remind_uploaded(r["source"])
