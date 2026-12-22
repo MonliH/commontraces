@@ -85,7 +85,8 @@ function nameRx(name, whole, ph) {
   if (name.length < 2 || /\[[A-Z_]+_\d+\]/.test(name)) return null;
   const n = "(?:" + [...new Set([name, name.replace(/[^A-Za-z0-9]/g, "-")])].map(quoteRx).join("|") + ")";
   const sure = (n) => ["^-home-", "^-Users-", `[\\s/\\\\"'=]-home-`, `[\\s/\\\\"'=]-Users-`, "--Users-", "%2Fhome%2F", "%2FUsers%2F"]
-    .map((x) => `(?<=${x})${n}(?![A-Za-z0-9])`).concat(`(?<![A-Za-z0-9.\\-])${n}(?=@[A-Za-z0-9\\[])`, `(?<=github\\.com[/:])${n}(?=/)`).join("|");
+    .map((x) => `(?<=${x})${n}(?![A-Za-z0-9])`).concat(`(?<![A-Za-z0-9.\\-])${n}(?=@[A-Za-z0-9\\[])`, `(?<=github\\.com[/:])${n}(?=/)`,
+      `(?:(?<=com\\.)|(?<=org\\.)|(?<=net\\.)|(?<=io\\.)|(?<=dev\\.)|(?<=app\\.)|(?<=local\\.)|(?<=lan\\.))${n}(?=\\.)`).join("|");
   if (name.length < 5 || SERVICE_USERS.has(name.toLowerCase())) return new RegExp(sure(n), "g");
   // /home/settings may be a page of a site: a home folder has dotfiles, or its name is used as a person's
   const at = `(?:${n}|${quoteRx(ph)})`;  // the paths in whole have been cleaned already

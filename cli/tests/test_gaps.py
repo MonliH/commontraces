@@ -25,6 +25,8 @@ LEAKS = [  # what it is, the text, what mustn't be in it afterwards
     ("a dot in it", "/home/maria.silva/p\n-home-maria-silva-p", "maria-silva"),
     ("a short one", "/home/ana/p in ~/.claude/projects/-home-ana-p by ana@box", "ana"),
     ("commit address", "Author: M <12345678+mariasilva@users.noreply.github.com>", "mariasilva"),
+    # a short name, known from its home folder, in the bundles and domains named after it
+    ("bundle id", "/Users/ana/.x local.ana.app com.ana.hub and com.ana.hub.plist", "ana"),
     # a secret, once an address has given it away
     ("password again", "DB=postgres://app:Tr0ub4dor3x@db/x\nmysql -pTr0ub4dor3x", "Tr0ub4dor3x"),
     ("token again", "API_TOKEN=Zk39fjQm20fjsk2lPx81\necho Zk39fjQm20fjsk2lPx81", "Zk39fjQm20fjsk2lPx81"),
@@ -46,6 +48,15 @@ LEAKS = [  # what it is, the text, what mustn't be in it afterwards
     ("/ in it", "postgres://app:Str0ng/Pass99@localhost/x", "Pass99"), ("Cookie", "Cookie: a=1; sid=9f8e7d6c5b4a3f2e1d", "9f8e7d6c5b4a3f2e1d"),
     ("Basic", "Authorization: Basic bWFyaWE6czNuaDRmMHJ0ZQ==", "bWFyaWE6czNuaDRmMHJ0ZQ"), ("short password", "DB_PASSWORD=hunter22", "hunter22"),
     ("symbols", "PASSWORD=P@ss!w0rd#2026", "w0rd"), ("senha", "senha: Xk29fjsl20", "Xk29fjsl20"),
+    ("PASS=", "PASS=Tr0ub4dor3x", "Tr0ub4dor3x"), ("private key env", "PRIVATE_KEY=Zk39fjQm20fjsk2lPx8123456789abcdef", "Zk39fjQm20fjsk"),
+    ("Azure account key", "AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==", "Eby8vdM02"),
+    ("authorization token", "curl -H 'Authorization: token 9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c' https://x.test", "9f8e7d6c5b4"),
+    ("authorization api key", "authorization: Api-Key Zk39fjQm20fjsk2lPx8123456789abcdef", "Zk39fjQm20fjsk"),
+    ("Discord webhook", "https://discord.com/api/webhooks/123456789012345678/AbCdEfGhIjKlMnOpQrStUvWxYz1234567890AbCdEfGhIjKlMnOpQrSt", "AbCdEfGh"),
+    ("Telegram bot", "bot token 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw", "AAHdqTcv"),
+    ("Google OAuth secret", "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5d4c", "9f8e7d6c5b4"),
+    ("URL password", "https://x.test/invite?password=Tr0ub4dor3x12", "Tr0ub4dor3x12"),
+    ("email, %40", "mailto:jane%40acme.io", "jane%40acme.io"), ("phone, no gap", "call (415)555-0182", "415)555"),
     ("cut key", f"{PEM}\n{BODY}\n[truncated]", BODY), ("cut key, numbered", f"     1→{PEM}\n     2→{BODY}\n     3→{BODY}\n", BODY),
     # an address that isn't an example
     ("ends like a vendor's", "joao@myopenai.com", "joao"), ("a person at one", "jane.doe@openai.com", "jane.doe"),
@@ -55,6 +66,8 @@ KEEP = ["v1.2.3.4 and 1.2.3.4.5, Chrome/120.0.6099.109, 127.0.0.1, 10.0.0.5, htt
         "+ 10 20 30\n+10 20 30 40 50", "3f2a9c1e-7b4d-4e8a-9c1f-2d3e4f5a6b7c 9f8e7d6c5b4a39281706f5e4d3c2b1a0", "2026-12-20 10:00:00 12:34:56 2024:12:01",
         "password: str\npwd = os.path.join(a, b2)\nPASSWORD=$OTHER_1\npassword = password2\npassword: z.string().min(8)\npassword=\nnext_line_2",
         "password = sha256(x)\nPWD=/srv/app2", "np.max(a) max-width", "http://localhost:3000/@vite/client http://host:8080/a@b.c",
+        "BYPASS=Tr0ub4dor3x PASS=abc Authorization: none of this GOCSPX- is a prefix 1234567:not-a-telegram-token",
+        "https://x.test/?question=hello&password=", "com.ana.hub local.ana.app",
         "a basic understanding, basic authentication", "01:00:5e:00:00:fb 02:42:ac:11:00:02 00:00:00:00:00:00 aa:bb:cc:dd:ee:ff",
         "2001:db8::1 2606:4700:4700::1111 ::1 fe80::1", "111.111.111-11 529.982.247-26", "GB82 WEST 1234 5698 7654 33",
         "noreply@anthropic.com test@example.com support@openai.com", "cookie: banner",

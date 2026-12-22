@@ -83,18 +83,26 @@ RULES = [
      "pattern": r"\bxox[abposr]-[A-Za-z0-9\-]{10,}"},
     {"id": "slack_webhook", "kind": "secret", "label": "WEBHOOK",
      "pattern": r"https://hooks\.slack\.com/services/[A-Za-z0-9/]{20,}"},
+    {"id": "discord_webhook", "kind": "secret", "label": "WEBHOOK",
+     "pattern": r"https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api(?:/v\d+)?/webhooks/\d{15,25}/[A-Za-z0-9_\-]{30,}"},
     {"id": "google_api_key", "kind": "secret", "label": "API_KEY",
      "pattern": r"\bAIza[0-9A-Za-z_\-]{35}"},
+    {"id": "google_oauth_secret", "kind": "secret", "label": "API_KEY",
+     "pattern": r"\bGOCSPX-[A-Za-z0-9_\-]{20,}\b"},
     {"id": "stripe_key", "kind": "secret", "label": "API_KEY",
      "pattern": r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{20,}"},
     {"id": "hf_token", "kind": "secret", "label": "HF_TOKEN",
      "pattern": r"\bhf_[A-Za-z0-9]{30,}"},
     {"id": "npm_token", "kind": "secret", "label": "API_KEY",
      "pattern": r"\bnpm_[A-Za-z0-9]{36}"},
+    {"id": "telegram_token", "kind": "secret", "label": "API_KEY",
+     "pattern": r"\b\d{7,12}:[A-Za-z0-9_\-]{30,}\b"},
     {"id": "jwt", "kind": "secret", "label": "JWT",
      "pattern": r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"},
     {"id": "bearer", "kind": "secret", "label": "TOKEN", "group": 1, "check": "entropy",
      "pattern": r"[Bb]earer\s+([A-Za-z0-9._~+/=\-]{20,})"},
+    {"id": "auth_token", "kind": "secret", "label": "TOKEN", "group": 1, "check": "entropy",
+     "pattern": r"\b(?:[Pp]roxy-)?[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]\s*:\s*(?:[Tt][Oo][Kk][Ee][Nn]|[Aa][Pp][Ii][_\-]?[Kk][Ee][Yy])\s+([A-Za-z0-9._~+/=\-]{16,})"},
     {"id": "basic_auth", "kind": "secret", "label": "TOKEN", "group": 1, "check": "basic_auth",
      "pattern": r"\b[Bb]asic\s+([A-Za-z0-9+/]{8,}={0,2})"},
     # The user may be missing (redis://:pass@host), and the password may hold an @ or a /: it ends at the
@@ -102,23 +110,25 @@ RULES = [
     {"id": "url_password", "kind": "secret", "label": "PASSWORD", "group": 1,
      "pattern": r"\b[a-z][a-z0-9+.\-]{1,20}://[^\s:/@\"'\\]{0,64}:(?!\d{1,5}[/?#])([^\s\"'`\\<>]{3,128}?)@(?=[\w.\-\[\]:]+(?:[/?#\s\"'`\\,;)}>]|$))"},
     {"id": "assigned_secret", "kind": "secret", "label": "SECRET", "group": 1, "check": "entropy",
-     "pattern": r"(?:[Aa][Pp][Ii][_\-]?[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|ACCESS_KEY|AUTH)[A-Za-z_]{0,20}\\?[\"']?\s{0,3}[:=]\s{0,3}\\?[\"']?([A-Za-z0-9_\-./+=]{16,})"},
+     "pattern": r"(?:[Aa][Pp][Ii][_\-]?[Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee][_\-]?[Kk][Ee][Yy]|[Ss][Ii][Gg][Nn][Ii][Nn][Gg][_\-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Ee][Ss][Ss][_\-]?[Kk][Ee][Yy]|[Aa][Cc][Cc][Oo][Uu][Nn][Tt][_\-]?[Kk][Ee][Yy]|[Aa][Uu][Tt][Hh])[A-Za-z_]{0,20}\\?[\"']?\s{0,3}[:=]\s{0,3}\\?[\"']?([A-Za-z0-9_\-./+=]{16,})"},
     {"id": "cookie", "kind": "secret", "label": "COOKIE", "group": 1, "check": "entropy",
      "pattern": r"[Ss]et-[Cc]ookie:\s{0,3}[^=\s;]{1,64}=([^\s;\"'\\]{12,})"},
     {"id": "cookie_header", "kind": "secret", "label": "COOKIE", "group": 1, "check": "entropy",
      "pattern": r"(?:(?<![\w\-])[Cc](?:ookie|OOKIE)\\?[\"']?\s{0,3}[:=]|--cookie[ =])\s{0,3}\\?[\"']?([A-Za-z0-9_.\-]{1,64}=[^\r\n\"'\\]{8,4000})"},
     # shorter than assigned_secret takes, since what stands before it says password and nothing else
     {"id": "password", "kind": "secret", "label": "PASSWORD", "group": 1, "check": "password",
-     "pattern": r"(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SENHA|[Pp]assword|[Pp]asswd|[Pp]assphrase|[Ss]enha|[Cc]ontrase\u00f1a|[Pp]asswort)\\?[\"']?[ \t]{0,3}[:=][ \t]{0,3}\\?[\"'`]?([^\s\"'`\\,;<>(){}\[\]|&]{6,64})(?![\w(\[{])"},
+     "pattern": r"(?:PASSWORD|PASSWD|PASSPHRASE|PWD|SENHA|[Pp]assword|[Pp]asswd|[Pp]assphrase|[Ss]enha|[Cc]ontrase\u00f1a|[Pp]asswort|(?<![A-Za-z])[Pp][Aa][Ss][Ss])\\?[\"']?[ \t]{0,3}[:=][ \t]{0,3}\\?[\"'`]?([^\s\"'`\\,;<>(){}\[\]|&]{6,64})(?![\w(\[{])"},
     {"id": "url_signature", "kind": "secret", "label": "TOKEN", "group": 1, "check": "entropy",
-     "pattern": r"[?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|Signature|sig|token|access_token|api_key|apikey)=([^&\s\"'\\#]{12,})"},
+     "pattern": r"[?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|[Ss]ignature|sig|token|access_token|api_key|apikey|password|passwd|pwd|secret|client_secret|refresh_token|id_token|sessionid|session_id|auth)=([^&\s\"'\\#]{12,})"},
     {"id": "meta_token", "kind": "secret", "label": "TOKEN", "group": 1, "check": "entropy",
      "pattern": r"<meta[^>]{0,80}name=\\?[\"']?[A-Za-z_\-]{0,30}(?:token|csrf)[A-Za-z_\-]{0,30}\\?[\"']?[^>]{0,40}content=\\?[\"']([^\"'\\]{12,})"},
     # personal information
     {"id": "email", "kind": "pii", "label": "EMAIL", "check": "not_example",
      "pattern": r"\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,190}\.[A-Za-z]{2,24}\b"},
+    {"id": "email_encoded", "kind": "pii", "label": "EMAIL",
+     "pattern": r"\b[A-Za-z0-9._%+\-]{1,64}%40[A-Za-z0-9.\-]{1,190}\.[A-Za-z]{2,24}\b"},
     {"id": "phone", "kind": "pii", "label": "PHONE",
-     "pattern": r"(?<![\w.\-/])(?:\+\d{1,3}[ .\-]?)?\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}(?![\w\-/]|\.\d)"},
+     "pattern": r"(?<![\w.\-/])(?:\+\d{1,3}[ .\-]?)?\(?\d{3}\)?[ .\-]?\d{3}[ .\-]\d{4}(?![\w\-/]|\.\d)"},
     {"id": "phone_intl", "kind": "pii", "label": "PHONE", "pattern": _intl_phones()},
     {"id": "phone_br", "kind": "pii", "label": "PHONE",
      "pattern": r"(?<![\w.\-+])(?:\(?" + _BR_AREA + r"\)?[ .\-]?9\d{4}[ .\-]\d{4}|\(" + _BR_AREA + r"\)[ ]?[2-5]\d{3}[ .\-]\d{4}|55" + _BR_AREA + r"9\d{8})(?![\w\-/]|\.\d)"},
@@ -463,7 +473,9 @@ class Redactor:
             return re.compile(r"(?<![A-Za-z0-9])" + (r"[ ._\-]?".join(words) if len(words) > 1 else n) + r"(?![A-Za-z0-9])", re.I)
         after = (r"^-home-", r"^-Users-", r"[\s/\\\"'=]-home-", r"[\s/\\\"'=]-Users-", r"--Users-", r"%2Fhome%2F", r"%2FUsers%2F")
         sure = lambda n: "|".join([f"(?<={x}){n}(?![A-Za-z0-9])" for x in after]
-                                  + [r"(?<![A-Za-z0-9.\-])" + n + r"(?=@[A-Za-z0-9\[])", r"(?<=github\.com[/:])" + n + "(?=/)"])
+                                  + [r"(?<![A-Za-z0-9.\-])" + n + r"(?=@[A-Za-z0-9\[])", r"(?<=github\.com[/:])" + n + "(?=/)",
+                                     # a bundle or a local domain: com.ana.hub, local.ana.app
+                                     r"(?:(?<=com\.)|(?<=org\.)|(?<=net\.)|(?<=io\.)|(?<=dev\.)|(?<=app\.)|(?<=local\.)|(?<=lan\.))" + n + r"(?=\.)"])
         if len(name) < 5 or name.lower() in SERVICE_USERS:
             return re.compile(sure(n))
         # /home/settings may be a page of a site. A home folder has dotfiles in it, or its name
