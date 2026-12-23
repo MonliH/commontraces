@@ -5,6 +5,7 @@ create table if not exists users(
   id bigint generated always as identity primary key, name text unique not null, pw text not null,
   created double precision not null, about text default '', is_admin integer default 0, api_token text unique,
   show_stats integer default 0, show_traces integer default 0);
+-- sessions.token is the sha256 of the cookie a browser holds, never the cookie.
 create table if not exists sessions(token text primary key, user_id bigint not null references users(id) on delete cascade,
   created double precision not null);
 create table if not exists items(

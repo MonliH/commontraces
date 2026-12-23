@@ -3,7 +3,8 @@ const $ = (id) => document.getElementById(id);
 const root = $("submit");
 let rules = null;
 
-const GENERIC_USERS = new Set(["user","ubuntu","root","runner","admin","node","app","USER","shared","Shared","ec2-user","vscode","codespace","debian","you","me"]);
+const GENERIC_USERS = new Set(["user","ubuntu","root","runner","admin","node","app","USER","shared","Shared","ec2-user","vscode","codespace","debian","you","me",
+  "cloud-user","fedora","core","centos","bitnami","almalinux","suse","alpine","nobody","opc","nonroot"]);
 const EXAMPLE_DOMAINS = ["example.com","example.org","example.net","anthropic.com","openai.com","users.noreply.github.com","localhost"];
 const PLACEHOLDER = /^\[[A-Z_]+_\d+\]$/;
 

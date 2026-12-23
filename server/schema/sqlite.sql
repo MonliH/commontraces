@@ -3,6 +3,7 @@ create table if not exists users(
   id integer primary key, name text unique not null, pw text not null, created real not null,
   about text default '', is_admin integer default 0, api_token text unique,
   show_stats integer default 0, show_traces integer default 0);
+-- sessions.token is the sha256 of the cookie a browser holds, never the cookie.
 create table if not exists sessions(token text primary key, user_id integer not null, created real not null);
 create table if not exists items(
   id integer primary key, user_id integer, kind text not null, title text not null,

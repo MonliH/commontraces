@@ -602,6 +602,59 @@ def test_change_password():
     assert fresh.post("/login", data={"name": "pwuser", "pw": "new-password-1"}, follow_redirects=False).headers["location"] == "/"
 
 
+def test_a_session_is_kept_as_a_hash_and_older_ones_still_log_in():
+    import hashlib
+    A._hits.clear()
+    a, ca = client("hashed")
+    cookie = a.cookies.get("s")
+    def rows():
+        with A.db() as c:
+            return [r["token"] for r in c.execute("select s.token from sessions s join users u on u.id=s.user_id "
+                                                  "where u.name='hashed' order by s.created").fetchall()]
+    kept = hashlib.sha256(cookie.encode()).hexdigest()
+    assert rows() == [kept] and "hashed" in a.get("/account").text       # the table has the hash, the browser the cookie
+    thief = TestClient(A.app)
+    thief.cookies.set("s", kept)                                          # what the table holds is no use as a cookie
+    assert thief.get("/account", follow_redirects=False).status_code == 303
+    # a row from before sessions were hashed holds the cookie itself, and that browser stays logged in
+    with A.db() as c:
+        uid = c.execute("select id from users where name='hashed'").fetchone()["id"]
+        c.execute("insert into sessions values(?,?,?)", ("cookie-from-before-hashing", uid, 1.0))
+    old = TestClient(A.app)
+    old.cookies.set("s", "cookie-from-before-hashing")
+    assert "hashed" in old.get("/account").text
+    co = re.search(r'data-csrf="([0-9a-f]+)"', old.get("/contribute").text).group(1)
+    # changing the password from it keeps it and logs the other browser out
+    r = old.post("/user/password", data={"csrf": co, "old": "password123", "new": "new-password-1"}, follow_redirects=False)
+    assert r.status_code == 303 and rows() == ["cookie-from-before-hashing"]
+    assert "hashed" in old.get("/account").text and a.get("/account", follow_redirects=False).status_code == 303
+    # and logging out takes its row away
+    old.get("/logout", follow_redirects=False)
+    assert rows() == []
+
+
+def test_logins_from_before_are_hashed_when_the_site_starts():
+    import hashlib
+    A._hits.clear()
+    a, ca = client("carried")
+    now = hashlib.sha256(a.cookies.get("s").encode()).hexdigest()
+    with A.db() as c:
+        uid = c.execute("select id from users where name='carried'").fetchone()["id"]
+        c.execute("insert into sessions values(?,?,?)", ("cookie-from-before-hashing-2", uid, 1.0))   # as an older site saved it
+    old = TestClient(A.app)
+    old.cookies.set("s", "cookie-from-before-hashing-2")
+    assert "carried" in old.get("/account").text
+    def rows():
+        with A.db() as c:
+            return [r["token"] for r in c.execute("select token from sessions where user_id=? order by created", (uid,)).fetchall()]
+    for _ in range(2):                                       # every start does this; the second finds nothing to do
+        A.db.init()
+        assert rows() == [hashlib.sha256(b"cookie-from-before-hashing-2").hexdigest(), now]
+        assert "carried" in old.get("/account").text and "carried" in a.get("/account").text   # both browsers are still logged in
+    with A.db() as c:
+        assert c.execute("select count(*) n from sessions where length(token)<>64").fetchone()["n"] == 0
+
+
 def test_static_files_are_versioned():
     a, _ = client("staticv")
     page = a.get("/contribute").text
@@ -823,6 +876,69 @@ def test_not_for_storing_files(monkeypatch):
     assert r.status_code == 429 and "in the last day" in r.json()["error"]
 
 
+def test_an_upload_full_of_unclosed_tags_does_not_hold_the_site_up():
+    """One message of opening tags that never close took the site seconds at 100 KB and
+    four times as long at twice that, and nothing else was answered meanwhile."""
+    import time
+    a, ca = client("tagger")
+    rows = [{"type": "user", "sessionId": "s", "uuid": "1", "message": {"role": "user", "content": "fix the bug " + "<INSTRUCTIONS>" * 20_000}},
+            {"type": "assistant", "sessionId": "s", "uuid": "2", "message": {"id": "m", "model": "x", "role": "assistant",
+                                                                             "content": [{"type": "text", "text": "done"}]}}]
+    t = time.time()
+    r = a.post("/api/draft", json={"title": "opened and never closed", "content": "\n".join(json.dumps(x) for x in rows)}, headers={"X-CSRF": ca})
+    assert r.status_code in (200, 422) and time.time() - t < 5
+
+
+def test_pages_are_answered_while_an_upload_is_checked(monkeypatch):
+    """The calls the cli makes were `async def`, which run on the one thread that answers
+    everybody: while an upload was checked, every page waited (a second or more for the home
+    page on a day of many uploads). They're ordinary functions now, checked one at a time."""
+    import asyncio, threading
+    from fastapi.routing import APIRoute
+    assert not [r.path for r in A.app.routes if isinstance(r, APIRoute) and asyncio.iscoroutinefunction(r.endpoint)]
+    a, ca = client("first_in_line")
+    b, cb = client("second_in_line")
+    started, go = threading.Event(), threading.Event()
+    def slow(_text):
+        started.set()
+        go.wait(20)
+    monkeypatch.setattr(ct, "gitleaks_left", slow)
+    monkeypatch.setattr(A, "TURN_WAIT", 0.05)
+    got = {}
+    t = threading.Thread(target=lambda: got.update(r=a.post(
+        "/api/draft", json={"title": "the first one", "content": trace("first in line")}, headers={"X-CSRF": ca})))
+    t.start()
+    try:
+        assert started.wait(20)
+        # meanwhile pages are answered, and an upload that can be refused at a glance is
+        assert b.get("/").status_code == 200 and b.get("/browse").status_code == 200
+        assert b.post("/api/draft", json={"title": "x", "content": trace("second")}, headers={"X-CSRF": cb}).status_code == 400
+        assert TestClient(A.app).post("/api/draft", json={"title": "nobody's upload", "content": trace("second")}).status_code in (401, 403)
+        # the next upload waits for its turn, and so does publishing; waiting too long, it's told to come back
+        r = b.post("/api/draft", json={"title": "the second one", "content": trace("second in line")}, headers={"X-CSRF": cb})
+        assert r.status_code == 429 and r.json()["error"] == A.BUSY
+        assert b.post("/api/item/1/publish", json={"confirm": "public"}, headers={"X-CSRF": cb}).json()["error"] == A.BUSY
+    finally:
+        go.set()
+        t.join(20)
+    assert got["r"].status_code == 200, got["r"].text
+    monkeypatch.setattr(A, "TURN_WAIT", 20)
+    r = b.post("/api/draft", json={"title": "the second one", "content": trace("second in line")}, headers={"X-CSRF": cb})
+    assert r.status_code == 200, r.text
+    assert b.post(f"/api/item/{r.json()['id']}/publish", json={"confirm": "public"}, headers={"X-CSRF": cb}).status_code == 200
+    # with a dozen already waiting, one more is told at once
+    for _ in range(A.WAITING):
+        assert A._waiting.acquire(blocking=False)
+    try:
+        r = b.post("/api/draft", json={"title": "one too many", "content": trace("thirteenth in line")}, headers={"X-CSRF": cb})
+        assert r.status_code == 429 and r.json()["error"] == A.BUSY
+    finally:
+        for _ in range(A.WAITING):
+            A._waiting.release()
+    r = b.post("/api/draft", json={"title": "one too many", "content": trace("thirteenth in line")}, headers={"X-CSRF": cb})
+    assert r.status_code == 200, r.text
+
+
 def test_for_search_engines():
     a, ca = client("sara")
     iid = a.post("/api/draft", json={"title": "teach the parser about tabs", "content": trace("in the parser"),
@@ -1005,10 +1121,37 @@ def test_a_draft_shows_what_you_asked_and_lasts_a_week():
     # a trace saved before these were kept gets its counts at the next start
     i3 = a.post("/api/draft", json={"title": "from an older release", "content": long_trace("older", asks=3)}, headers=h).json()["id"]
     with A.db() as c:
-        c.execute("update items set n_turns=null, n_tokens=null, prompts=null where pid=?", (i3,))
+        assert c.execute("select n_model_turns from items where pid=?", (i3,)).fetchone()[0] == 3  # the model answered each ask
+        c.execute("update items set n_turns=null, n_tokens=null, n_model_turns=null, prompts=null where pid=?", (i3,))
         assert A.backfill(c) >= 1
-        row = c.execute("select prompts, n_turns, n_tokens from items where pid=?", (i3,)).fetchone()
-    assert row["n_turns"] == 3 and row["n_tokens"] > 50 and len(json.loads(row["prompts"])) == 3
+        row = c.execute("select prompts, n_turns, n_tokens, n_model_turns from items where pid=?", (i3,)).fetchone()
+    assert row["n_turns"] == 3 and row["n_tokens"] > 50 and len(json.loads(row["prompts"])) == 3 and row["n_model_turns"] == 3
+    # one from before the model's turns were counted has the rest, and gets only that
+    with A.db() as c:
+        c.execute("update items set n_model_turns=null, n_tokens=7 where pid=?", (i3,))
+        assert A.backfill(c) == 1 and A.backfill(c) == 0
+        row = c.execute("select n_turns, n_tokens, n_model_turns from items where pid=?", (i3,)).fetchone()
+    assert (row["n_turns"], row["n_tokens"], row["n_model_turns"]) == (3, 7, 3)
+    # a draft published while it was being counted has moved its file: it waits for the next round, and isn't counted as nothing
+    with A.db() as c:
+        row = c.execute("select id, blob_key from items where pid=?", (i3,)).fetchone()
+        c.execute("update items set n_model_turns=null where id=?", (row["id"],))
+    read = A.storage.get_text
+    def moved(store, key):
+        with A.db() as c:
+            c.execute("update items set blob_key=? where id=?", (key + ".moved", row["id"]))
+        raise FileNotFoundError(key)
+    A.storage.get_text = moved
+    try:
+        with A.db() as c:
+            assert A.backfill(c) == 0
+            assert c.execute("select n_model_turns from items where id=?", (row["id"],)).fetchone()[0] is None
+    finally:
+        A.storage.get_text = read
+    with A.db() as c:
+        c.execute("update items set blob_key=? where id=?", (row["blob_key"], row["id"]))
+        assert A.backfill(c) == 1
+        assert c.execute("select n_model_turns from items where id=?", (row["id"],)).fetchone()[0] == 3
 
 
 def test_drafts_uploaded_by_themselves_stop_when_nobody_reads_them(monkeypatch):
@@ -1298,3 +1441,78 @@ def test_a_link_to_the_site_shows_a_card():
     line = re.search(r"<p>(.*?)</p>", card).group(1)
     assert '<div class="name"><i></i>commontraces</div>' in card and card.count("<p>") == 1 and "<h1>" not in card
     assert f'<meta property="og:image:alt" content="commontraces: {line}">' in home
+
+
+def test_the_upload_page_knows_the_same_generic_usernames_as_the_cli():
+    import re
+    js = (A.ROOT / "static" / "submit.js").read_text()
+    listed = re.search(r"const GENERIC_USERS = new Set\(\[(.*?)\]\);", js, re.S).group(1)
+    assert set(re.findall(r'"([^"]+)"', listed)) == set(ct.GENERIC_USERS)
+
+
+def test_metrics_count_what_is_public_hour_by_hour():
+    import time
+    KEYS = ("traces", "users", "turns", "model_turns", "tokens", "bytes")
+    def fresh():
+        A._metrics["at"] = 0  # a count is kept for a minute; this asks for a new one
+        return A.metrics_data()
+    total = lambda d: {k: sum(d[k]) for k in KEYS}
+    def during(d, key, hour):  # what a count has for one hour, whichever hour it starts at
+        i = hour - d["start"] // 3600
+        return d[key][i] if 0 <= i < len(d[key]) else 0
+    a, ca = client("meter")
+    d0 = fresh()
+    assert d0["start"] % 3600 == 0 and d0["start"] <= d0["now"] < d0["start"] + 3600 * len(d0["traces"])
+    assert len({len(d0[k]) for k in KEYS}) == 1                       # an entry for every hour from the first to this one
+    with A.db() as c:
+        assert total(d0)["users"] == c.execute("select count(*) from users").fetchone()[0]
+    # a draft is nobody's business but its owner's, so it isn't counted
+    iid = a.post("/api/draft", json={"title": "counted once it is public", "content": trace("metrics one")}, headers={"X-CSRF": ca}).json()["id"]
+    assert total(fresh()) == total(d0)
+    a.post(f"/item/{iid}/publish", data={"csrf": ca, "ack": "yes"})
+    with A.db() as c:
+        it = c.execute("select id, bytes, n_turns, n_model_turns, n_tokens, published from items where pid=?", (iid,)).fetchone()
+    d1 = fresh()
+    assert it["n_turns"] == 1 and it["n_model_turns"] == 1 and it["n_tokens"] > 0 and it["bytes"] > 0
+    assert total(d1) == {**total(d0), "traces": total(d0)["traces"] + 1, "turns": total(d0)["turns"] + 1,
+                         "model_turns": total(d0)["model_turns"] + 1,  # what the person asked, and what the model answered
+                         "tokens": total(d0)["tokens"] + it["n_tokens"], "bytes": total(d0)["bytes"] + it["bytes"]}
+    # it is counted in the hour it was published, to the last moment of that hour
+    hour = d1["now"] // 3600 - 3
+    with A.db() as c:
+        c.execute("update items set published=? where id=?", (hour * 3600 + 3599.9, it["id"]))
+    d2 = fresh()
+    assert total(d2) == total(d1) and during(d2, "traces", hour) == during(d1, "traces", hour) + 1
+    assert during(d2, "traces", hour + 1) == during(d1, "traces", hour + 1)
+    assert during(d2, "traces", int(it["published"] // 3600)) == during(d1, "traces", int(it["published"] // 3600)) - 1
+    assert during(d2, "bytes", hour) == during(d1, "bytes", hour) + it["bytes"]
+    # an account made before anything else moves the start back, and every hour since is there
+    with A.db() as c:
+        c.execute("update users set created=? where name='meter'", (d2["start"] - 2 * 3600 - 1,))
+    d3 = fresh()
+    assert d3["start"] == d2["start"] - 3 * 3600 and d3["users"][0] == 1
+    assert d3["traces"][:3] == [0, 0, 0] and d3["traces"][3:] == d2["traces"]
+    # the page carries the same counts, and the address that the page asks every minute gives them too
+    anon = TestClient(A.app)
+    page = anon.get("/metrics")
+    assert page.status_code == 200 and '<meta name="robots" content="noindex">' in page.text
+    assert json.loads(html.unescape(re.search(r'<script type="application/json" id="metrics-data">(.*?)</script>', page.text, re.S).group(1))) == d3
+    assert f'<b>{total(d3)["traces"]:,}</b>' in page.text and "/static/metrics.js?v=" in page.text
+    # turns are two lines in one plot: the person's and the model's
+    assert f'<b>{total(d3)["turns"]:,}</b> user turns' in page.text and f'<b>{total(d3)["model_turns"]:,}</b> model turns' in page.text
+    assert 'data-key="turns" data-also="model_turns"' in page.text
+    r = anon.get("/metrics.json")
+    assert r.json() == d3 and r.headers["cache-control"] == "no-store"
+    assert "/metrics" not in anon.get("/sitemap.xml").text and ">metrics<" not in anon.get("/").text  # nothing links to it
+    # a count is reused for a minute, however many people ask
+    b, cb = client("meter2")
+    assert A.metrics_data() is d3 and total(fresh())["users"] == total(d3)["users"] + 1
+    # hidden or deleted, a trace leaves the counts
+    with A.db() as c:
+        c.execute("update items set dead=1 where id=?", (it["id"],))
+    assert total(fresh())["traces"] == total(d1)["traces"] - 1
+    with A.db() as c:
+        c.execute("update items set dead=0 where id=?", (it["id"],))
+    assert total(fresh())["traces"] == total(d1)["traces"]
+    a.post(f"/item/{iid}/delete", data={"csrf": ca})
+    assert total(fresh())["traces"] == total(d1)["traces"] - 1 and total(A.metrics_data())["bytes"] == total(d0)["bytes"]

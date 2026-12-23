@@ -43,6 +43,29 @@ Help me share my coding-agent sessions on commontraces.org, using the installed 
 
 You don't need to edit it. The agent shows where your sessions are and which ones it would share, then waits for your answer: say yes, or pick something else, such as one project or your open-source work. Cleaning runs on your machine. The agent reads each cleaned file and publishes it if nothing private is left, then tells you which ones it left out. There's no second step on the site, unless you ask it for drafts to read first.
 
+## Pi
+
+This repository is also a Pi package: an extension plus the agent skill above, **off by default per session**. Install the cli first, then the package:
+
+```sh
+curl -fsSL https://commontraces.org/install.sh | sh
+pi install git:github.com/MonliH/commontraces
+```
+
+In a Pi session:
+
+| | |
+|---|---|
+| `/commontraces on` | Load the commontraces skill for this session and reload; `/skill:commontraces` works while on |
+| `/commontraces off` | Unload the skill for this session and reload; new sessions start off |
+| `/commontraces status` | Say whether the skill is on for this session |
+| `/commontraces share` | Ask the agent to share this session with the skill. It waits for your answer before cleaning, uploading or publishing anything |
+| `/commontraces upload` | Clean this session and upload it as a private draft (never `--publish`), after a confirmation |
+
+The choice is a `commontraces` entry on the session branch, so reload, resume and fork keep it and `/tree` follows the active branch (warning to `/reload` when it differs from the loaded skill). Uploads only happen when you run one of these commands or agree to a share: nothing uploads on a turn boundary.
+
+The skill is `pi/skills/commontraces/SKILL.md`, a copy of `server/install/SKILL.md` with `https://commontraces.org` for `__SITE__`. It is deliberately left out of `package.json`'s `pi.skills`: the extension contributes it through `resources_discover` only after `/commontraces on`. The cli must be on Pi's `PATH`.
+
 ## Commands
 
 | | |
@@ -214,6 +237,7 @@ See [`server/.env.example`](server/.env.example) for every setting, and [DEPLOY.
 cli/      commontraces: find, convert, clean, check, upload; TUI and MCP server. One file, no dependencies.
 server/   the site: FastAPI, server-rendered pages, Postgres or SQLite, S3 or local files
 eval/     the cleaning comparison above, and the page for reviewing what the model flags
+pi/       Pi package: opt-in per-session extension and its copy of the agent skill
 ```
 
 ## Development
@@ -224,6 +248,13 @@ pytest cli/tests server/tests
 ```
 
 Server tests run against Postgres too if you set `DATABASE_URL`.
+
+The Pi extension has its own checks (Node 24 for the first, and a Pi binary for the second):
+
+```sh
+node --experimental-strip-types pi/tests/commontraces.mjs
+python3 pi/tests/commontraces-pi.py /path/to/pi
+```
 
 Releases of the cli go to PyPI as `commontraces`. To make one, set `__version__` in `cli/commontraces.py`, push, and push a tag of `v` plus that version (`git tag v0.4.1 && git push origin v0.4.1`), or publish a GitHub release with that tag. [The workflow](.github/workflows/publish.yml) tests, builds and uploads it. There is no token to keep, since PyPI trusts that workflow.
 
