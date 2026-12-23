@@ -4,7 +4,7 @@
   "private": true,
   "description": "Pi package for commontraces: opt-in per-session skill and commands",
   "homepage": "https://commontraces.org",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "keywords": ["pi-package"],
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"
