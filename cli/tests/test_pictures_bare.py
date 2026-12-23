@@ -2,6 +2,7 @@
 import base64
 import json
 import struct
+import time
 import zlib
 
 import commontraces as ct
@@ -79,6 +80,14 @@ def test_a_label_that_only_says_a_model_made_it_is_kept():
 def test_a_broken_picture():
     assert ct.bare_picture(png()[:-20]) == png()[:-20]  # nothing in it to hide
     assert ct.bare_picture(png(chunk(b"tEXt", b"Author\0SECRET"))[:-20]) is None
+
+
+def test_a_big_broken_picture_is_read_once():
+    many = png(*[chunk(b"caBX", b"")] * 100_000)
+    for raw, bare in ((jpeg()[:-2] + b"\xff" * 40_000 + b"\0", None), (many, png()), (webp(*[(b"C2PA", b"")] * 100_000), webp())):
+        t0 = time.perf_counter()
+        got = ct.bare_picture(raw)
+        assert time.perf_counter() - t0 < 2 and got == (bare or raw)
 
 
 def test_a_session_carries_bare_pictures():

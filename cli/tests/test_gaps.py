@@ -171,6 +171,17 @@ def test_reminders_around_a_tools_result():
     assert tool("<system-reminder>" * 50_000) == "<system-reminder>" * 50_000
 
 
+def test_long_runs_are_read_once():
+    """The site reads what anyone sends, one upload at a time: twice the text takes twice the time and not four times."""
+    tool, many = lambda text: ct._msg("tool", text)["content"], REMINDER * 30_000
+    for read, text, left in ((tool, many + "ok", "ok"), (tool, "ok" + many, "ok"), (ct._clean, "#" * 100_000 + REMINDER, "#" * 100_000),
+                             (ct._clean, "# AGENTS.md instructions for " + " " * 200_000 + "x" + REMINDER, None)):
+        t0 = time.perf_counter()
+        got = read(text)
+        assert time.perf_counter() - t0 < 2, text[:40]
+        assert left is None or got == left
+
+
 WORDS = ["ask Nina Park about mariasilva's laptop", "mail nina@acme.io or bob@acme.io, 415-555-0182, Tr0ub4dor3x, settings"]
 KNOWN = [{"value": "Nina Park", "placeholder": "[PERSON_1]", "kind": "pii"}, {"value": "mariasilva", "placeholder": "[USER_1]", "kind": "pii"},
          {"value": "nina@acme.io", "placeholder": "[EMAIL_1]", "kind": "pii"}, {"value": "Tr0ub4dor3x", "placeholder": "[SECRET_4]", "kind": "secret"},

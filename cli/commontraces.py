@@ -1630,7 +1630,7 @@ _PNG_KEEP = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sR
              b"sBIT", b"bKGD", b"pHYs", b"caNv", b"acTL", b"fcTL", b"fdAT"}
 _WEBP_KEEP = {b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF", b"ICCP"}
 _GIF_KEEP = (b"NETSCAPE2.0", b"ANIMEXTS1.0", b"ICCRGBG1012")  # how often it loops, and its colours
-_JPEG_MARK = re.compile(rb"\xff+([^\x00\xff\xd0-\xd7])", re.S)  # the next one after a scan's own bytes
+_JPEG_MARK = re.compile(rb"\xff[^\x00\xff\xd0-\xd7]", re.S)  # the next one after a scan's own bytes
 _HAS_METADATA = re.compile(rb"!\xfe|Exif\0\0|eXIf|EXIF|http://ns\.adobe\.com|<x:xmpmeta|XMP Data|XML:com|tEXt|zTXt|iTXt|Photoshop 3\.0")
 
 
@@ -1657,11 +1657,12 @@ def _turned(exif: bytes) -> bytes | None:
 
 def _bare_png(raw: bytes) -> bytes:
     out, at = [raw[:8]], 8
+    keep = _PNG_KEEP | {b"caBX"} if _only_says_ai(raw) else _PNG_KEEP
     while True:
         n, kind = struct.unpack_from(">I4s", raw, at)
         if at + 12 + n > len(raw):
             raise ValueError("cut off")
-        if kind in _PNG_KEEP or (kind == b"caBX" and _only_says_ai(raw)):
+        if kind in keep:
             out.append(raw[at:at + 12 + n])
         elif kind == b"eXIf" and (way := _turned(raw[at + 8:at + 8 + n])):
             out.append(struct.pack(">I", len(way)) + kind + way + struct.pack(">I", zlib.crc32(kind + way)))
@@ -1671,7 +1672,7 @@ def _bare_png(raw: bytes) -> bytes:
 
 
 def _bare_jpeg(raw: bytes) -> bytes:
-    out, at, turned = [raw[:2]], 2, False
+    out, at, turned, says_ai = [raw[:2]], 2, False, _only_says_ai(raw)
     while True:
         while raw[at + 1] == 0xff:
             at += 1
@@ -1696,7 +1697,7 @@ def _bare_jpeg(raw: bytes) -> bytes:
             turned = True
             out.append(b"\xff\xe1" + struct.pack(">H", len(way) + 8) + b"Exif\0\0" + way)
         elif not (0xe0 <= kind <= 0xef or kind == 0xfe) or (kind == 0xe2 and body[:12] == b"ICC_PROFILE\0") \
-                or (kind == 0xee and body[:5] == b"Adobe") or (kind == 0xeb and body[:2] == b"JP" and _only_says_ai(raw)):
+                or (kind == 0xee and body[:5] == b"Adobe") or (kind == 0xeb and body[:2] == b"JP" and says_ai):
             out.append(raw[at:end])
         at = end
 
@@ -1726,12 +1727,13 @@ def _bare_webp(raw: bytes) -> bytes:
     size, at, parts, way = 8 + struct.unpack_from("<I", raw, 4)[0], 12, [], None
     if size > len(raw):
         raise ValueError("cut off")
+    keep = _WEBP_KEEP | {b"C2PA"} if _only_says_ai(raw) else _WEBP_KEEP
     while at + 8 <= size:
         kind, n = struct.unpack_from("<4sI", raw, at)
         end = at + 8 + n + n % 2
         if at + 8 + n > size:
             raise ValueError("cut off")
-        if kind in _WEBP_KEEP or (kind == b"C2PA" and _only_says_ai(raw)):
+        if kind in keep:
             parts.append(raw[at:end])
         elif kind == b"EXIF" and not way and (way := _turned(raw[at + 8:at + 8 + n])):
             parts.append(kind + struct.pack("<I", len(way)) + way)
@@ -2031,7 +2033,7 @@ def pictures_in(text: str, cleaned: str) -> str:
 # Blocks harnesses inject into user turns: instructions files, memory, environment
 # details. They are long, mostly about the uploader's machine, and not part of the task.
 # Codex puts a line above its block that names the project's folder.
-_AGENTS_HEAD = re.compile(r"#+ AGENTS\.md instructions(?: for [^\n]{0,1000})?[ \t]*(?:\n\s*|$)")
+_AGENTS_HEAD = re.compile(r"(?<!#)#+ AGENTS\.md instructions(?: for [^\n]{0,1000})?(?:(?<![ \t])[ \t]+)?(?:\n\s*|$)")
 BOILERPLATE = re.compile(r"<(system-reminder|environment_context|environment_details|user_instructions|INSTRUCTIONS|permissions instructions)>")
 _SPACE = re.compile(r"\s*")
 
@@ -2063,20 +2065,26 @@ def _clean(text: str) -> str:
     return "".join(out).strip()
 
 
+_REMINDERS_FIRST = re.compile(r"(?:\s*<system-reminder>.*?</system-reminder>)+\s*", re.S)
+
+
 def _no_reminders(text: str) -> str:
     """A tool's result without the reminders the harness put before or after it: memory files,
-    notes for the model. One in the middle stays, since it may be in the file the tool read."""
+    notes for the model. One in the middle stays, since it may be in the file the tool read.
+    The text is read once, however many there are, as in _clean."""
     a, b = "<system-reminder>", "</system-reminder>"
     if a not in text:
         return text
+    m = _REMINDERS_FIRST.match(text)
+    start, end = m.end() if m else 0, len(text)
     while True:
-        s = text.strip()
-        if s.startswith(a) and b in s:
-            text = s[s.index(b) + len(b):].lstrip()
-        elif s.endswith(b) and a in s:
-            text = s[:s.rindex(a)].rstrip()
-        else:
-            return text
+        stop = end
+        while stop > start and text[stop - 1].isspace():
+            stop -= 1
+        at = text.rfind(a, start, stop) if text.endswith(b, start, stop) else -1
+        if at < 0:
+            return text[start:stop].lstrip() if m or end < len(text) else text
+        end = at
 
 
 def _args(a) -> str:
