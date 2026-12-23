@@ -99,3 +99,30 @@ footer p { margin: 4px 0 6px; }
 .asked li { margin: 2px 0; color: var(--fg); overflow-wrap: anywhere; }
 .asked a { color: var(--fg); text-decoration: none; }
 .asked a:hover { text-decoration: underline; }
+
+/* /metrics: a number and a plot for each thing counted */
+.metrics .tabs { margin: 12px 0 0; }
+.charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 40px; margin: 20px 0 0; }
+@media (max-width: 640px) { .charts { grid-template-columns: minmax(0, 1fr); } }
+.metrics { --two: #e8662a; }  /* the second line where a plot has two; checked against the accent for colour-blind readers */
+/* A card's five parts (name, numbers, plot, "New per hour", bars) sit in rows it shares with the card
+   beside it, so the two plots start level however many numbers stand over each. */
+.chart { display: grid; grid-row: span 5; grid-template-rows: subgrid; align-content: start; margin-bottom: 30px; } .chart h2 { margin: 0; }
+.chart .figure + .figure { margin-top: -8px; }
+.chart .figure i { display: inline-block; width: 12px; height: 3px; border-radius: 1px; margin-right: 6px; vertical-align: 5px; background: var(--accent); }
+.chart .figure i.two { background: var(--two); }
+.chart .figure { margin: 0 0 8px; min-height: 30px; } .chart .figure b { font-size: 22px; font-weight: normal; }
+.chart .figure span, .chart .sub { font-size: 12px; color: var(--dim); }
+.chart .figure span { margin-left: 6px; } .chart .sub { margin: 10px 0 2px; }
+.plot svg { display: block; touch-action: pan-y; } .plot svg:focus { outline: none; } .plot svg:focus-visible { outline: 1px dotted var(--dim); }
+.plot text { font: 11px Verdana, Geneva, sans-serif; fill: var(--dim); }
+.plot .grid { stroke: var(--line); } .plot .hair { stroke: #999; }
+.plot .curve { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.plot .wash { fill: var(--accent); opacity: .1; }
+.plot .bar { fill: var(--accent); } .plot .bar.on { fill: #132f5e; }
+.plot .dot { fill: var(--accent); stroke: var(--bg); stroke-width: 2; }
+.plot .curve.two { stroke: var(--two); } .plot .dot.two { fill: var(--two); }
+.plot text.name { fill: var(--fg); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+#numbers .scroll { overflow-x: auto; } #numbers table { margin-top: 8px; font-size: 12px; white-space: nowrap; }
+#numbers th { text-align: left; font-weight: normal; color: var(--dim); padding: 2px 10px 2px 0; } #numbers th.num { text-align: right; }
