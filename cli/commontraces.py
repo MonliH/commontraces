@@ -39,7 +39,7 @@ import urllib.error
 import urllib.request
 import zlib
 
-__version__ = "0.4.7"
+__version__ = "0.4.9"
 
 # ---------------------------------------------------------------------------
 # Redaction rules. The server serves these as /rules.json and the browser
@@ -51,7 +51,12 @@ __version__ = "0.4.7"
 
 RULES = [
     {"id": "private_key", "kind": "secret", "label": "PRIVATE_KEY",
-     "pattern": r"-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----"},
+     # Whole, or cut off before its END line, as `head` and a tool's output limit leave it (line
+     # numbers are skipped). The search for END stops at the next BEGIN: without that, a text of
+     # BEGIN lines and no END was read to its end once per line, and one upload could hold the site
+     # up for hours.
+     "pattern": r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN)[\s\S])*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
+                r"|(?:[^A-Za-z0-9+/=\-]{1,12}(?:\d{1,6}[^A-Za-z0-9+/=]{1,3})?[A-Za-z0-9+/=]{16,}){1,400})"},
     {"id": "aws_access_key", "kind": "secret", "label": "AWS_KEY",
      "pattern": r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"},
     {"id": "anthropic_key", "kind": "secret", "label": "API_KEY",
@@ -75,7 +80,9 @@ RULES = [
     {"id": "npm_token", "kind": "secret", "label": "API_KEY",
      "pattern": r"\bnpm_[A-Za-z0-9]{36}"},
     {"id": "jwt", "kind": "secret", "label": "JWT",
-     "pattern": r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"},
+     # It starts where a run of its own characters starts. With \b it could start after any dash
+     # inside one, and a long run of eyJ...-eyJ...- was read to its end from each of them.
+     "pattern": r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"},
     {"id": "bearer", "kind": "secret", "label": "TOKEN", "group": 1, "check": "entropy",
      "pattern": r"[Bb]earer\s+([A-Za-z0-9._~+/=\-]{20,})"},
     {"id": "url_password", "kind": "secret", "label": "PASSWORD", "group": 1,
@@ -104,7 +111,9 @@ RULES = [
 ]
 
 GENERIC_USERS = {"user", "ubuntu", "root", "runner", "admin", "node", "app", "USER",
-                 "shared", "Shared", "ec2-user", "vscode", "codespace", "debian", "you", "me"}
+                 "shared", "Shared", "ec2-user", "vscode", "codespace", "debian", "you", "me",
+                 "cloud-user", "fedora", "core", "centos", "bitnami",
+                 "almalinux", "suse", "alpine", "nobody", "opc", "nonroot"}
 EXAMPLE_DOMAINS = ("example.com", "example.org", "example.net", "anthropic.com",
                    "openai.com", "users.noreply.github.com", "localhost")
 
@@ -1670,11 +1679,30 @@ def pictures_in(text: str, cleaned: str) -> str:
 
 # Blocks harnesses inject into user turns: instructions files, memory, environment
 # details. They are long, mostly about the uploader's machine, and not part of the task.
-BOILERPLATE = re.compile(r"<(system-reminder|environment_context|environment_details|user_instructions|INSTRUCTIONS|permissions instructions)>[\s\S]*?</\1>\s*")
+BOILERPLATE = re.compile(r"<(system-reminder|environment_context|environment_details|user_instructions|INSTRUCTIONS|permissions instructions)>")
+_SPACE = re.compile(r"\s*")
 
 
 def _clean(text: str) -> str:
-    return BOILERPLATE.sub("", text).strip() if "<" in text else text
+    """Take those blocks out, each with the space after it. The text is read once, whatever
+    the tags in it: one pattern for a whole block went back over the rest of the message for
+    every tag that was opened and never closed, and the site runs this on each upload."""
+    if "<" not in text:
+        return text
+    out, pos, unclosed = [], 0, set()
+    m = BOILERPLATE.search(text)
+    while m:
+        tag = m.group(1)
+        end = -1 if tag in unclosed else text.find(f"</{tag}>", m.end())
+        if end < 0:
+            unclosed.add(tag)  # nothing closes it from here on, so nothing closes a later one either
+            m = BOILERPLATE.search(text, m.end())
+            continue
+        out.append(text[pos:m.start()])
+        pos = _SPACE.match(text, end + len(tag) + 3).end()
+        m = BOILERPLATE.search(text, pos)
+    out.append(text[pos:])
+    return "".join(out).strip()
 
 
 def _args(a) -> str:
@@ -2599,7 +2627,16 @@ def cursor_cli_sessions(path: str, include_sub: bool = False):
     return [(os.path.getmtime(path), "", meta.get("name") or "", os.path.getsize(path))]
 
 
-_USER_QUERY = re.compile(r"<user_query>\s*([\s\S]*?)\s*</user_query>")
+def _user_queries(text: str) -> list[str]:
+    """What stands between each <user_query> and its </user_query>, read once (see _clean)."""
+    out, pos = [], 0
+    while True:
+        a = text.find("<user_query>", pos)
+        b = text.find("</user_query>", a + 12) if a >= 0 else -1
+        if b < 0:
+            return out
+        out.append(text[a + 12:b].strip())
+        pos = b + 13
 
 
 def from_cursor_cli(path: str, sid: str = ""):
@@ -2637,7 +2674,7 @@ def from_cursor_cli(path: str, sid: str = ""):
         blocks = content if isinstance(content, list) else [{"type": "text", "text": content or ""}]
         if role == "user":
             text = _text_of([b for b in blocks if isinstance(b, dict) and b.get("type") == "text"])
-            q = _USER_QUERY.findall(text)  # the typed request; the rest is machine details
+            q = _user_queries(text)  # the typed request; the rest is machine details
             att = []
             marks = _text_of([b for b in blocks if isinstance(b, dict) and b.get("type") in ("image", "file") and _blob_of(b)], att)
             m2 = _msg("user", "\n".join(x for x in ["\n".join(q) if q else text, marks] if x), attachments=att)

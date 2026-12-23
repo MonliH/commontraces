@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}metrics | {{ site }}{% endblock %}
+{% block description %}Traces, accounts, turns, tokens and size on {{ site }} over time.{% endblock %}
+{% block robots %}<meta name="robots" content="noindex">{% endblock %}
+{% macro chart(key, name, total, note="", per=False) %}
+  <section class="chart" data-key="{{ key }}">
+    <h2>{{ name }}{% if note %} <span class="when">({{ note }})</span>{% endif %}</h2>
+    <div class="figures"><p class="figure"><b>{{ total }}</b> <span></span></p></div>
+    <div class="plot line"></div>
+    {% if per %}<p class="sub">New per hour</p>
+    <div class="plot bars"></div>{% endif %}
+  </section>
+{% endmacro %}
+{% block main %}
+<div class="metrics" id="metrics">
+<h1>Metrics</h1>
+<div class="tabs" id="range">
+  <input type="radio" name="range" id="range-24h" value="24h"><label for="range-24h">Last 24 hours</label>
+  <input type="radio" name="range" id="range-7d" value="7d"><label for="range-7d">Last 7 days</label>
+  <input type="radio" name="range" id="range-all" value="all" checked><label for="range-all">All time</label>
+</div>
+<div class="charts">
+  {{ chart("traces", "Traces", "{:,}".format(totals.traces), per=True) }}
+  <section class="chart" data-key="turns" data-also="model_turns">
+    <h2>Turns</h2>
+    <div class="figures">
+      <p class="figure" data-name="user"><i></i><b>{{ "{:,}".format(totals.turns) }}</b> user turns <span></span></p>
+      <p class="figure" data-name="model"><i class="two"></i><b>{{ "{:,}".format(totals.model_turns) }}</b> model turns <span></span></p>
+    </div>
+    <div class="plot line"></div>
+  </section>
+  {{ chart("users", "Accounts", "{:,}".format(totals.users), per=True) }}
+  {{ chart("tokens", "Tokens", "{:,}".format(totals.tokens), "estimated: text bytes ÷ 4") }}
+  {{ chart("bytes", "Size", totals.bytes|size, "uncompressed, with pictures") }}
+</div>
+<details id="numbers"><summary>The numbers as a table</summary><div class="scroll"><table class="board"></table></div></details>
+<p class="unseen" id="heard" aria-live="polite"></p>
+<noscript><p class="dim">The charts need JavaScript. The totals above don't.</p></noscript>
+</div>
+<script type="application/json" id="metrics-data">{{ data|tojson }}</script>
+<script src="/static/metrics.js?v={{ v }}" defer></script>
+{% endblock %}

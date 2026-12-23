@@ -110,6 +110,23 @@ def test_boilerplate_stripped_and_model_kept():
     _, _, msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in codex))
     assert [m["content"] for m in msgs] == ["do x", "done"]
 
+
+def test_tags_that_are_opened_and_never_closed_are_read_once():
+    import time
+    # a block that closes goes, with the space after it; one that doesn't stays as written
+    assert ct._clean("<INSTRUCTIONS>a</INSTRUCTIONS>\n\n fix it <INSTRUCTIONS> b ") == "fix it <INSTRUCTIONS> b"
+    assert ct._clean("<system-reminder>x<INSTRUCTIONS>y</system-reminder> go </INSTRUCTIONS>") == "go </INSTRUCTIONS>"
+    assert ct._clean("<INSTRUCTIONS><system-reminder>x</system-reminder>y") == "<INSTRUCTIONS>y"
+    # 300 KB of these took the pattern this replaced most of a minute, and four times that at twice the size
+    for big in ("<INSTRUCTIONS>" * 20_000, "<system-reminder><environment_context><permissions instructions>" * 5_000,
+                "</INSTRUCTIONS>" + "<INSTRUCTIONS>" * 20_000):
+        t = time.time()
+        assert ct._clean(big) == big and time.time() - t < 2
+    # the same for what Cursor wraps a typed request in
+    assert ct._user_queries("<user_query>\n add a README \n</user_query> x <user_query></user_query><user_query> b") == ["add a README", ""]
+    t = time.time()
+    assert ct._user_queries("<user_query>" * 25_000) == [] and time.time() - t < 2
+
 def test_more_harnesses():
     cline = [{"role":"user","content":[{"type":"text","text":"<task>fix it</task>"},{"type":"text","text":"<environment_details>cwd /home/jane</environment_details>"}]},
              {"role":"assistant","content":[{"type":"text","text":"reading"},{"type":"tool_use","id":"t1","name":"read_file","input":{"path":"a.py"}}]},
@@ -166,3 +183,37 @@ def test_secret_in_a_json_key_value_pair():
     out = ct.Redactor().apply_structured(raw)
     assert val not in out and json.loads(out)["config"]["api_key"].startswith("[SECRET_")
     assert ct.scan_secrets(out) == []
+
+
+PEM, PEM_END = "-----BEGIN RSA " + "PRIVATE KEY-----", "-----END RSA " + "PRIVATE KEY-----"
+PEM_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
+WEB_TOKEN = "eyJhbGciOiJIUzI1NiIs.eyJzdWIiOiIxMjM0NTY3ODkw.SflKxwRJSMeKKF2QT4fwpM"
+
+
+def test_a_private_key_whole_or_cut_off():
+    clean = lambda t: ct.Redactor().apply_rules(t)
+    whole = f"{PEM}\n{PEM_BODY}\n{PEM_BODY[::-1]}\n{PEM_END}"
+    assert clean(f"the key:\n{whole}\nand after") == "the key:\n[PRIVATE_KEY_1]\nand after"
+    # `head` and a tool's output limit cut a key off before its END line
+    out = clean(f"$ head -3 id_rsa\n{PEM}\n{PEM_BODY}\n{PEM_BODY[::-1]}")
+    assert PEM_BODY not in out and PEM_BODY[::-1] not in out
+    # a cut-off key, then a whole one: each is taken out, and what stands between them stays
+    out = clean(f"{PEM}\n{PEM_BODY}\n\nthe second file is fine to keep reading\n{whole}")
+    assert PEM_BODY not in out and "the second file is fine to keep reading" in out
+    assert clean("a line that says -----BEGIN and nothing more") == "a line that says -----BEGIN and nothing more"
+
+
+def test_a_web_token_starts_where_its_run_starts():
+    clean = lambda t: ct.Redactor().apply_rules(t)
+    for before in ("", "Bearer ", "token=", 'jwt: "', "cookie: id="):
+        assert WEB_TOKEN not in clean(before + WEB_TOKEN), before
+
+
+def test_no_text_holds_the_rules_up():
+    """The site runs the rules on every upload, so a text built to make one of them slow would
+    hold everyone up. Each of these took minutes at this size before the rule was changed."""
+    import time
+    for text in ((PEM + "\n") * 9000, "eyJhbGciOiJIUzI-" * 18000, (PEM + "\n" + PEM_BODY + "\n") * 3000, "eyJhbGciOiJIUzI1NiIs." * 14000):
+        t0 = time.time()
+        ct.scan_secrets(json.dumps({"type": "message", "message": {"role": "tool", "content": text}}) + "\n")
+        assert time.time() - t0 < 5, text[:40]
