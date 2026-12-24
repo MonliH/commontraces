@@ -73,6 +73,60 @@ def test_codex_import():
     assert [m["role"] for m in msgs] == ["user","assistant","tool","assistant"]
     assert msgs[1]["toolCalls"][0]["id"] == "c1"
 
+def test_gptme_import():
+    ts = "2026-01-01T00:00:00"
+    rows = [
+      {"role":"system","content":"You are gptme. AGENTS.md says secret stuff","timestamp":ts,"hide":True,"pinned":True},
+      {"role":"system","content":"Context: project files","timestamp":ts,"hide":True},
+      {"role":"user","content":"list the files","timestamp":ts},
+      {"role":"assistant","content":"```shell\nls\n```","timestamp":ts,"metadata":{"model":"anthropic/claude-x"}},
+      {"role":"system","content":"Ran command: `ls`\na.txt","timestamp":ts,"call_id":"c1"},
+      {"role":"system","content":"Lessons matched","timestamp":ts,"hide":True},
+      {"role":"assistant","content":"There is one file.","timestamp":ts},
+    ]
+    h, model, msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in rows))
+    assert h == "gptme" and model == "anthropic/claude-x"
+    assert [m["role"] for m in msgs] == ["user","assistant","tool","assistant"]
+    assert msgs[2]["toolCallId"] == "c1"
+    assert not any("secret" in m["content"] or "Lessons" in m["content"] for m in msgs)
+    # Plain OpenAI-style JSONL (no timestamps) is still read as before.
+    o = [{"role":"user","content":"q"},{"role":"assistant","content":"a"}]
+    assert ct.detect_and_convert("\n".join(json.dumps(r) for r in o))[0] == "openai-messages"
+    # Timestamped OpenAI-style exports with no gptme `hide`/`pinned` flag keep their system prompt.
+    t = [{"role":"system","content":"Be terse","timestamp":ts},{"role":"user","content":"q","timestamp":ts},
+         {"role":"assistant","content":"a","timestamp":ts}]
+    h, _, msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in t))
+    assert h == "openai-messages" and [m["role"] for m in msgs][0] == "system"
+
+def test_gptme_session_folder(tmp_path):
+    d = tmp_path / "2026-01-01-cool-robot"
+    d.mkdir()
+    log = d / "conversation.jsonl"
+    log.write_text(json.dumps({"role":"user","content":"hi","timestamp":"t"}) + "\n")
+    assert ct.session_folder(str(log)) is None
+    # no config.toml: a "cwd" key in the log is not gptme's workspace, so don't fall back to scanning
+    log.write_text(json.dumps({"role":"user","content":"hi","timestamp":"t","cwd":"/tmp/build"}) + "\n")
+    assert ct.session_folder(str(log)) is None
+    (d / "config.toml").write_text('[chat]\nmodel = "x"\nworkspace = "/home/jane/work/acme"\nname = "n"\n')
+    assert ct.session_folder(str(log)) == "/home/jane/work/acme"
+    assert not ct.folder_allowed(ct.session_folder(str(log)), {"exclude": ["/home/jane/work"]})
+    for line in ("workspace = '/home/jane/work/acme'", 'workspace = "/home/jane/work/acme"  # client',
+                 'workspace = "/home/jane/work/acme" # \\U0001F600'):
+        (d / "config.toml").write_text(f'[chat]\n{line}\n')
+        assert ct.session_folder(str(log)) == "/home/jane/work/acme", line
+    # a byte that is not UTF-8 in a hand-edited config must not escape as UnicodeDecodeError
+    (d / "config.toml").write_bytes(b'[chat]\nname = "\xff"\nworkspace = "/home/jane/work/acme"\n')
+    assert ct.session_folder(str(log)) == "/home/jane/work/acme"
+    (d / "config.toml").write_bytes(b'\xff\xfe')
+    assert ct.session_folder(str(log)) is None
+
+def test_gptme_default_name_per_session(tmp_path):
+    # every gptme log is named conversation.jsonl; the cleaned/review/images paths must not collide
+    a = tmp_path / "2026-01-01-cool-robot" / "conversation.jsonl"
+    b = tmp_path / "2026-01-02-happy-cat" / "conversation.jsonl"
+    assert ct.default_name(str(a)) == "2026-01-01-cool-robot"
+    assert ct.default_name(str(a)) != ct.default_name(str(b))
+
 def test_gemini_and_openai():
     g = {"messages":[{"type":"user","content":"q"},{"type":"gemini","content":"a","model":"gemini-x","toolCalls":[{"id":"1","name":"ls","args":{},"result":[{"functionResponse":{"response":{"output":"f"}}}]}]}]}
     h, model, msgs = ct.detect_and_convert(json.dumps(g))

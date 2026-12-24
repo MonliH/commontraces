@@ -2054,6 +2054,42 @@ def from_pi_or_sts(rows):
     return msgs, model, harness
 
 
+def is_gptme(rows) -> bool:
+    """gptme's conversation.jsonl: one message per row with role, string content
+    and a timestamp, and no "type" (which every other JSONL harness here has).
+    Many chat exporters write the same keys, so also require gptme's own `hide` or
+    `pinned` flag on some row (its prompt rows always carry them)."""
+    return bool(rows) and all(
+        "type" not in r and r.get("role") in ("system", "user", "assistant")
+        and isinstance(r.get("content"), str) and "timestamp" in r for r in rows) \
+        and any("hide" in r or "pinned" in r for r in rows)
+
+
+def from_gptme(rows):
+    """gptme stores tool output as system messages after the assistant's reply, and
+    its prompt and injected context as hidden system messages. The hidden rows are
+    left out, as are system rows before the first reply (the prompt). Tool calls stay
+    in the assistant's text, written as gptme's code blocks or tool calls."""
+    msgs, model, replied = [], None, False
+    for r in rows:
+        if r.get("hide"):
+            continue
+        role, content = r["role"], r["content"]
+        meta = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
+        if role == "assistant":
+            replied = True
+            model = meta.get("model") or model
+            msgs.append(_msg("assistant", content, model=meta.get("model")))
+        elif role == "system":
+            if replied:
+                msgs.append(_msg("tool", content, toolCallId=r.get("call_id")))
+        else:
+            m = _msg("user", content)
+            if m["content"]:
+                msgs.append(m)
+    return msgs, model
+
+
 def from_openai_messages(items):
     msgs, model = [], None
     for m in items:
@@ -2098,6 +2134,8 @@ def _detect(raw: str):
         if "message" in types and any(r.get("type") == "session" for r in rows):
             msgs, model, harness = from_pi_or_sts(rows)
             return (harness or "pi", model, msgs)
+        if is_gptme(rows):
+            return ("gptme",) + _swap(from_gptme(rows))
         if all("role" in r for r in rows):
             return ("openai-messages",) + _swap(from_openai_messages(rows))
         if any(r.get("type") == "message" and isinstance(r.get("payload"), dict) for r in rows) or \
@@ -2946,6 +2984,8 @@ SOURCES = {
     "gemini-cli": [f"{HOME}/.gemini/tmp/*/chats/*.json"],
     "qwen-code": [f"{HOME}/.qwen/projects/*/chats/*.jsonl"],
     "pi": [f"{HOME}/.pi/agent/sessions/**/*.jsonl"],
+    "gptme": [(os.environ.get("GPTME_LOGS_HOME") or (os.environ.get("XDG_DATA_HOME") or f"{HOME}/.local/share")
+               + "/gptme/logs") + "/*/conversation.jsonl"],
     "factory-droid": [f"{HOME}/.factory/sessions/**/*.jsonl"],
     "copilot-cli": [f"{HOME}/.copilot/session-state/**/*.jsonl"],
     "gemini-cli-log": [f"{HOME}/.gemini/tmp/*/chats/*.jsonl"],
@@ -3026,7 +3066,7 @@ def prep(path: str, use_model: bool | None = None, images: bool | None = None) -
     return out, red, harness
 
 
-CACHE_VERSION = 9  # bump when what is kept about a session changes, so cached entries are redone
+CACHE_VERSION = 10  # bump when what is kept about a session changes, so cached entries are redone
 
 
 # ---------------------------------------------------------------------------
@@ -3058,6 +3098,22 @@ def session_folder(ref: str) -> str | None:
         except sqlite3.Error:
             return None
         return None
+    if os.path.basename(ref) == "conversation.jsonl":
+        # gptme keeps the workspace in the config.toml beside the log, not in the log.
+        try:
+            with open(os.path.join(os.path.dirname(ref), "config.toml"), "rb") as f:
+                cfg = f.read(64 * 1024).decode("utf-8", "replace")
+        except OSError:
+            cfg = ""
+        m = re.search(r'^workspace\s*=\s*(?:"((?:[^"\\]|\\.)*)"|\'([^\']*)\')\s*(?:#.*)?$', cfg, re.M)
+        if m:
+            if m.group(2) is not None:
+                return m.group(2) or None
+            try:
+                return str(json.loads('"' + m.group(1) + '"')) or None
+            except ValueError:
+                return m.group(1) or None
+        return None  # gptme rows carry no metadata: a "cwd" in the log is conversation text, not the folder
     try:
         with open(ref, "rb") as f:
             head = f.read(256 * 1024).decode("utf-8", "replace")
@@ -3499,7 +3555,7 @@ def resolve(target: str, include_sub: bool = False) -> str:
 
 def default_name(path: str) -> str:
     base = path.rpartition("#")[2] if "#" in path else os.path.splitext(os.path.basename(path))[0]
-    if os.path.basename(path) == "store.db":  # Cursor CLI: the chat's folder names it
+    if os.path.basename(path) in ("store.db", "conversation.jsonl"):  # Cursor CLI, gptme: the folder names it
         base = os.path.basename(os.path.dirname(path))
     return re.sub(r"[^\w.-]", "_", base.replace(".cleaned", ""))[:40]
 
