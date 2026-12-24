@@ -94,7 +94,11 @@ Every command that agents use takes `--json` and then never prompts. `upload` st
 
 Cleaning has three passes, and all of them run on your computer.
 
-**Rules.** Patterns replace API keys, tokens, private keys, cookies, passwords in URLs, emails, phone numbers, card numbers, public IPs and your username in file paths. Each value gets a placeholder like `[EMAIL_1]`, the same one every time it appears, so the trace still reads right.
+**Rules.** Patterns replace API keys, tokens, private keys, cookies, passwords in URLs, emails, phone numbers, card numbers, bank and tax numbers with a check digit (IBAN, CPF, CNPJ), public IPs, network card addresses and your username in file paths. Each value gets a placeholder like `[EMAIL_1]`, the same one every time it appears, so the trace still reads right.
+
+A key, password or username found in one place is then taken out of the whole session, because it turns up again where no pattern knows it: in `ls -l`, a shell prompt, a project folder like `-home-nina-app`. The cli also looks for this computer's username and hostname, and the name and email in your git config. It reads them on your machine and sends them nowhere. A username that is a common word, or under 5 letters, is only replaced where it can't be anything else.
+
+The title and notes you write are cleaned the same way before they are sent.
 
 **gitleaks.** [gitleaks](https://github.com/gitleaks/gitleaks) is an open-source secret scanner (MIT). The cli runs it unmodified, with its default rules and no custom config, over what the pattern rules left, and replaces what it flags. If it flags something the cli can't replace safely (under 6 characters, or not found word for word), the upload stops and names the lines. The cli downloads one fixed release (8.30.1, 8 MB) the first time it cleans a session and checks the download against a SHA-256 that ships with the cli. gitleaks runs locally on piped text and makes no network requests. The site runs the same release on every upload and refuses any upload it flags. Set `COMMONTRACES_GITLEAKS=off` to skip this pass; the cli says so when it didn't run.
 
@@ -114,7 +118,9 @@ No pass recognizes a company or a project name, so you or your agent still need 
 
 Screenshots and other pictures in a session are kept with its trace: PNG, JPEG, GIF and WebP, up to 20 in a trace and 5 MB each. PDFs and other attached files are left out for now, with a note where each one stood.
 
-Pictures in a session are uploaded with it, and nothing checks what's in them. They are saved beside the cleaned file as plain files you can open. Delete one to leave it out, or pass `--no-images` to leave them all out. On the draft's page each picture has its own button to take it out.
+A picture file also says things it doesn't show: where and when it was taken, on what device, sometimes a smaller copy from before it was cropped. The cli leaves those out, and keeps the picture itself as it was.
+
+Pictures in a session are uploaded with it, and nothing checks what they show. They are saved beside the cleaned file as plain files you can open. Delete one to leave it out, or pass `--no-images` to leave them all out. On the draft's page each picture has its own button to take it out.
 
 ## Several at once
 

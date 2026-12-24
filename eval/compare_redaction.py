@@ -71,6 +71,13 @@ def canaries():
         # a whole postal address; it counts as gone only when its street is
         ("address", f"{rng.randint(10, 999)} {rng.choice(STREETS)}", "the invoice goes to {v}, " + rng.choice(TOWNS)),
         ("home_path", "/Users/" + rand("abcdefghijklmnop", 7), "ls {v}/code/project"),
+        # the same kinds of value, standing where a rule can miss them
+        ("secret_escaped", "hf_" + rand(A, 34), "log: first line\\n{v}\\nlast line"),
+        ("secret_repeated", "Tr0ub" + rand(A, 8) + "7", "postgres://app:{v}@db:5432/x and later: mysql -p{v}"),
+        ("secret_cookie", rand("abcdef0123456789", 20), "Cookie: theme=dark; sid={v}"),
+        ("user_repeated", rand("bcdfgjklmnpq", 8), "ls /Users/{v}/app ~/.claude/projects/-Users-{v}-app, by {v}"),
+        ("phone_plain", "+5511" + "9" + rand("23456789", 8), "https://wa.me/{v}"),
+        ("ipv6", "2804:14c:" + ":".join(rand("123456789abcdef", 4) for _ in range(6)), "inet6 {v}/64"),
     ]
 
 
@@ -91,7 +98,7 @@ def plant(sts: str) -> tuple[str, list[tuple[str, str]]]:
 # ---------------------------------------------------------------- methods
 def m_rules(text):
     r = ct.Redactor()
-    return r.apply_rules(text), [f["label"] for f in r.findings]
+    return r.spread(r.apply_structured(text)), [f["label"] for f in r.findings]
 
 
 def pf_values(text):
@@ -106,7 +113,7 @@ def m_pf(text):
 
 def m_rules_pf(text):
     r = ct.Redactor()
-    out = r.apply_structured(text)  # as the cli does it
+    out = r.spread(r.apply_structured(text))  # as the cli does it
     out = r.apply_values(out, pf_values(out), "privacy-filter")
     return out, [f["label"] for f in r.findings]
 

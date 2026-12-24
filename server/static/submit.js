@@ -5,8 +5,17 @@ let rules = null;
 
 const GENERIC_USERS = new Set(["user","ubuntu","root","runner","admin","node","app","USER","shared","Shared","ec2-user","vscode","codespace","debian","you","me",
   "cloud-user","fedora","core","centos","bitnami","almalinux","suse","alpine","nobody","opc","nonroot"]);
-const EXAMPLE_DOMAINS = ["example.com","example.org","example.net","anthropic.com","openai.com","users.noreply.github.com","localhost"];
-const PLACEHOLDER = /^\[[A-Z_]+_\d+\]$/;
+// Everything from here to the end of the Redactor does what the cli does (see the same names in
+// commontraces.py), and cli/tests/test_browser_rules.py runs both on the same text.
+const SERVICE_USERS = new Set(["admin","agent","agente","airflow","ansible","apache","backup","build","builder","circleci",
+  "claude","cloud","coder","codex","dashboard","data","default","demo","deploy","deployer","developer","docker","elastic",
+  "github","gitlab","grafana","guest","hadoop","jenkins","kafka","linuxbrew","local","mysql","nginx","nobody","oracle","postgres",
+  "project","projects","public","python","redis","sandbox","server","service","spark","staff","student","system","temp","tester",
+  "travis","username","usuario","vagrant","webapp","worker","workspace","www-data"]);
+const EXAMPLE_DOMAINS = ["example.com","example.org","example.net","localhost"], VENDOR_DOMAINS = ["anthropic.com","openai.com"];
+const VENDOR_NAMES = new Set(["abuse","disclosure","help","info","legal","no-reply","noreply","press","privacy","sales",
+  "security","support","team","usersafety"]);
+const PLACEHOLDER = /^\[[A-Z_]+_\d+\]$/, PLACEHOLDERS = /\[[A-Z_]+_\d+\]/g;
 
 function shannon(s) {
   const c = {}; for (const ch of s) c[ch] = (c[ch] || 0) + 1;
@@ -18,21 +27,106 @@ function luhn(s) {
   let t = 0; d.reverse().forEach((x, i) => { if (i % 2) { x *= 2; if (x > 9) x -= 9; } t += x; });
   return t % 10 === 0 && new Set(d).size > 1;
 }
-function publicIp(s) {
+function publicIp(s, version = true) {
   const p = s.split(".").map(Number);
   if (p.length !== 4 || p.some((x) => isNaN(x) || x > 255)) return false;
   const [a, b] = p;
   if ([0, 10, 127].includes(a) || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
       (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) return false;
   if (["1.1.1.1","8.8.8.8","8.8.4.4","1.0.0.1"].includes(s)) return false;
-  return a >= 11 || b >= 10;
+  return !version || a >= 11 || b >= 10 || Math.max(...p) > 99;
 }
+function publicIp6(s) {
+  s = s.toLowerCase();
+  if (s.split("::").length > 2 || s.includes(":::") || (s.endsWith(":") && !s.endsWith("::"))) return false;
+  const groups = s.split(":").filter(Boolean);
+  if (groups.some((g) => g.length > 4) || (s.includes("::") ? groups.length > 7 : groups.length !== 8)) return false;
+  return !["2001:db8:","2001:4860:4860:","2606:4700:4700:","2620:fe:","2620:119:"].some((x) => s.startsWith(x));
+}
+function deviceMac(s) {
+  const o = s.toLowerCase().split(/[:\-]/);
+  return !(parseInt(o[0], 16) & 3) && new Set(o).size > 3 && /[a-z]/i.test(s) &&
+    !["00:00:00","00:00:5e","00:11:22","08:00:27","00:0c:29","00:50:56","00:16:3e"].includes(o.slice(0, 3).join(":"));
+}
+function brId(s) {
+  const d = [...s].filter((c) => c >= "0" && c <= "9").map(Number);
+  if (![11, 14].includes(d.length) || new Set(d).size === 1) return false;
+  const top = d.length === 11 ? 11 : 9;
+  return [d.length - 2, d.length - 1].every((n) => {
+    const r = d.slice(0, n).reverse().reduce((t, x, i) => t + x * (2 + (i % (top - 1))), 0) % 11;
+    return d[n] === (r < 2 ? 0 : 11 - r);
+  });
+}
+function iban(s) {
+  s = s.replaceAll(" ", "");
+  if (s.length < 15 || s.length > 34) return false;
+  return [...s.slice(4) + s.slice(0, 4)].reduce((r, c) => { const n = parseInt(c, 36); return (r * (n > 9 ? 100 : 10) + n) % 97; }, 0) === 1;
+}
+function basicAuth(s) { try { return s.length % 4 === 0 && /^[\x20-\x7e]*:[\x20-\x7e]+$/.test(atob(s)); } catch { return false; } }
+function notExample(v) {
+  v = v.toLowerCase(); const at = v.lastIndexOf("@"), name = v.slice(0, Math.max(at, 0)), domain = v.slice(at + 1);
+  const under = (ds) => ds.some((d) => domain === d || domain.endsWith("." + d));
+  return !under(EXAMPLE_DOMAINS) && !(under(VENDOR_DOMAINS) && VENDOR_NAMES.has(name));
+}
+const passwordLike = (v) => /\d/.test(v) && /[A-Za-z]/.test(v) && shannon(v) >= 2.2 &&
+  !/^(?:[$%*~/.#:=\-]|pass|pwd|senha|https?:|argon2|sha-?\d|utf-?\d)/i.test(v) && !/^[A-Za-z_]\w*(?:\.\w+)+$/.test(v);
 const CHECKS = {
   entropy: (v) => shannon(v) >= 3.2 && /\d/.test(v) && /[A-Za-z]/.test(v),
   luhn, public_ip: publicIp,
-  not_example: (v) => !EXAMPLE_DOMAINS.some((d) => v.toLowerCase().split("@").pop().endsWith(d)),
+  host_ip: (v) => publicIp(v.replaceAll("-", "."), false), public_ip6: publicIp6, device_mac: deviceMac, br_id: brId, iban,
+  basic_auth: basicAuth, password: passwordLike, not_example: notExample,
   not_generic_user: (v) => !GENERIC_USERS.has(v),
 };
+
+const quoteRx = (s) => s.replace(/[.*+?^${}()|[\]\\\/-]/g, "\\$&");
+const PACKED_RUN = /([A-Za-z0-9+/=_-]{512,})/;  // a picture's base64, or the like: a short name turns up in it by chance
+
+// Finds a username wherever it stands, or, when it could be an ordinary word, only where it can't be one.
+function nameRx(name, whole, ph) {
+  if (name.length < 2 || /\[[A-Z_]+_\d+\]/.test(name)) return null;
+  const n = "(?:" + [...new Set([name, name.replace(/[^A-Za-z0-9]/g, "-")])].map(quoteRx).join("|") + ")";
+  const sure = (n) => ["^-home-", "^-Users-", `[\\s/\\\\"'=]-home-`, `[\\s/\\\\"'=]-Users-`, "--Users-", "%2Fhome%2F", "%2FUsers%2F"]
+    .map((x) => `(?<=${x})${n}(?![A-Za-z0-9])`).concat(`(?<![A-Za-z0-9.\\-])${n}(?=@[A-Za-z0-9\\[])`, `(?<=github\\.com[/:])${n}(?=/)`,
+      `(?:(?<=com\\.)|(?<=org\\.)|(?<=net\\.)|(?<=io\\.)|(?<=dev\\.)|(?<=app\\.)|(?<=local\\.)|(?<=lan\\.))${n}(?=\\.)`).join("|");
+  if (name.length < 5 || SERVICE_USERS.has(name.toLowerCase())) return new RegExp(sure(n), "g");
+  // /home/settings may be a page of a site: a home folder has dotfiles, or its name is used as a person's
+  const at = `(?:${n}|${quoteRx(ph)})`;  // the paths in whole have been cleaned already
+  const home = [sure(at), `[/\\\\]home[/\\\\]+${at}[/\\\\]+\\.`, `(?<![\\w.\\-])/Users/${at}`, `[A-Za-z]:\\\\+Users\\\\+${at}`,
+    `(?<![^\\s"])${at} +${at}(?!\\S)`];
+  if (!new RegExp(home.join("|")).test(whole)) return null;
+  return new RegExp(`(?:(?<![A-Za-z0-9])|(?<=\\\\[nrt])|(?<=%[0-9A-Fa-f]{2}))${n}(?![A-Za-z0-9])`, "gi");
+}
+
+// text with fn(string, "key=") in place of every string in it, when it's JSON or JSONL, and of all of
+// it when it isn't. JSON inside a string, as a tool call's arguments are, is opened too: there a
+// key at the start of a line follows a "\n" escape, and nothing that looks for a word's start sees it.
+// JSON.parse rounds a number over 16 digits, so in JSON that stood in a string those are held as text, marked, and
+// written back as they were.
+const LONG = /"(?:[^"\\]|\\.)*"|-?\d{16,}(?![\d.eE])/g, MARK = "\u0001";
+const openJSON = (s) => JSON.parse(s.replace(LONG, (m) => m[0] === '"' ? m : `"\\u0001${m}"`));
+const closeJSON = (o) => JSON.stringify(o).replace(/"\\u0001(-?\d+)"/g, "$1");
+function mapStrings(text, fn, skip = () => false) {
+  const walk = (o, prefix = "", depth = 0) => {
+    // A number in it is read too, and becomes a string when it is replaced.
+    const long = typeof o === "string" && o[0] === MARK, num = long ? o.slice(1) : depth && typeof o === "number" ? JSON.stringify(o) : "";
+    if (num.length >= 7) { const now = fn(num, prefix); return now === num ? o : now; }
+    if (typeof o === "string") {
+      if (depth < 2 && /^[[{][^]*[\]}]$/.test(o)) {
+        let inner; try { inner = openJSON(o); } catch { return fn(o, prefix); }
+        const was = closeJSON(inner), now = closeJSON(walk(inner, "", depth + 1));
+        return now === was ? o : now;
+      }
+      return fn(o, prefix);
+    }
+    if (Array.isArray(o)) return o.map((x) => walk(x, "", depth));
+    return o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) => [fn(k, ""), skip(k, depth) ? v : walk(v, k + "=", depth)])) : o;
+  };
+  const lines = text.split("\n").filter((l) => l.trim());
+  let rows; try { rows = lines.map((l) => JSON.parse(l)); } catch {}
+  if (rows) return rows.map((r) => JSON.stringify(walk(r))).join("\n") + "\n";
+  try { rows = JSON.parse(text); } catch { return fn(text, ""); }
+  return JSON.stringify(walk(rows));
+}
 
 class Redactor {
   constructor() { this.map = new Map(); this.counts = {}; this.found = {}; this.seen = new Map(); }
@@ -58,12 +152,16 @@ class Redactor {
   // {"api_key": "..."} is still seen as an assigned secret.
   applyRules(text, prefix = "") {
     const spans = [], full = prefix + text, n = prefix.length;
+    // Logs and cut-off JSON write a new line as \n, two characters: the rules read real ones, two for two.
+    const view = full.replace(/\\[nrt]/g, "\n\n");
     for (const r of rules) {
       const rx = new RegExp(r.pattern, "gd"); const g = r.group || 0;
-      for (const m of full.matchAll(rx)) {
-        const v = m[g]; if (v == null || PLACEHOLDER.test(v)) continue;
-        if (r.check && !CHECKS[r.check](v)) continue;
-        const [s, e] = m.indices[g]; if (s >= n) spans.push([s - n, e - n, v, r]);
+      for (const m of (r.id === "home_user" ? full : view).matchAll(rx)) {
+        if (!m.indices[g]) continue;
+        const [s, e] = m.indices[g], v = full.slice(s, e);
+        if (s < n || PLACEHOLDER.test(v)) continue;
+        if (r.check && !CHECKS[r.check](v.replace(PLACEHOLDERS, ""))) continue;
+        spans.push([s - n, e - n, v, r]);
       }
     }
     spans.sort((x, y) => x[0] - y[0] || (y[1] - y[0]) - (x[1] - x[0]));
@@ -74,20 +172,41 @@ class Redactor {
   // JSON and JSONL are redacted string by string, after decoding escapes: on the raw
   // text a key right after a "\n" escape is missed, and a match can cut the escape.
   applyStructured(text) {
-    const walk = (o) => typeof o === "string" ? this.applyRules(o)
-      : Array.isArray(o) ? o.map(walk)
-      : o && typeof o === "object" ? Object.fromEntries(Object.entries(o).map(([k, v]) =>
-          [walk(k), typeof v === "string" ? this.applyRules(v, k + "=") : walk(v)])) : o;
-    const lines = text.split("\n").filter((l) => l.trim());
-    try { return lines.map((l) => JSON.stringify(walk(JSON.parse(l)))).join("\n") + "\n"; } catch {}
-    try { return JSON.stringify(walk(JSON.parse(text))); } catch {}
-    return this.applyRules(text);
+    return mapStrings(text, (t, prefix) => this.applyRules(t, prefix));
+  }
+  // The rules know a password by the address it stands in, and a username by the path. Take
+  // them out where they stand with nothing beside them, too.
+  spread(text, beside = "") {  // beside: more text to judge a name by
+    const secrets = [...this.seen].filter(([v, s]) => s.kind === "secret" && v.length >= 8 && /\d/.test(v) && /[A-Za-z]/.test(v))
+      .map(([v]) => v).sort((a, b) => b.length - a.length);
+    const names = [...this.map].filter(([, ph]) => ph.startsWith("[USER_")).map(([v]) => v)
+      .sort((a, b) => this.seen.get(b).times - this.seen.get(a).times).slice(0, 100).sort((a, b) => b.length - a.length);
+    if (!secrets.length && !names.length) return text;
+    const all = []; mapStrings(text, (t) => (all.push(t), t));
+    const whole = [...all, beside].join("\n"), rxs = names.map((v) => [v, nameRx(v, whole, this.map.get(v))]).filter(([, rx]) => rx);
+    const fixed = (k, depth) => !depth && (k === "type" || k === "role");  // "user" is a role, not a person
+    return mapStrings(text, (t) => {
+      for (const v of secrets) if (t.includes(v)) { const parts = t.split(v); t = parts.join(this.ph(v, "SECRET", "secret", parts.length - 1)); }
+      if (!rxs.length) return t;
+      return t.split(PACKED_RUN).map((p, i) => i % 2 ? p : rxs.reduce((x, [v, rx]) => x.replace(rx, () => this.ph(v, "USER")), p)).join("");
+    }, fixed);
+  }
+  // The title and notes go public with the trace, and are written by hand. The same value gets
+  // the placeholder it has in the trace, and new ones number on from there.
+  words(list, trace) {
+    for (const [, label, n] of trace.matchAll(/\[([A-Z][A-Z_]*)_(\d+)\]/g)) this.counts[label] = Math.max(this.counts[label] || 0, +n);
+    const known = [...this.map].filter(([v, ph]) => this.seen.get(v).kind !== "secret" && !ph.startsWith("[USER_"))
+      .map(([v, ph]) => [v, ph.replace(/^\[|_\d+\]$/g, "")]);
+    return list.map((w) => {
+      const row = JSON.stringify({ type: "message", message: { role: "user", content: w } });
+      return JSON.parse(this.spread(this.applyStructured(this.applyValues(row, known)), trace)).message.content;
+    });
   }
   applyValues(text, vals) {
     vals = [...new Map(vals.map((v) => [v[0].trim(), v])).values()].sort((a, b) => b[0].length - a[0].length);
     for (const [raw, label] of vals) {
       const v = raw.trim();
-      if (v.length < 3 || /\[[A-Z_]+_\d+\]/.test(v)) continue;
+      if (v.length < 3 || /\[[A-Z_]+_\d+\]|^[A-Z][A-Z_]*_\d+$/.test(v)) continue;  // or a placeholder's inside
       // The text is JSON: a value with a new line or a quote in it is written there with its escapes.
       const quote = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), written = JSON.stringify(v).slice(1, -1);
       // whole words only, so "Ann" doesn't turn "Annotate" into "[PERSON_1]otate". In JSON a new
@@ -294,7 +413,8 @@ async function modelValues(text, status) {
 
 // A picture's bytes are held aside while the text is cleaned. The rules and the model read
 // text: megabytes of base64 would slow them to a crawl, and a chance match would break the picture.
-const isBlob = (k, v, o) => v.startsWith("data:image/") || (k === "data" && /^image\//.test(
+const DATA_URL = /^data:image\/[\w.+-]{1,40}(?:;[\w.=-]{1,60}){0,4},[A-Za-z0-9+/=_%-]*$/;  // all of it, or what follows the picture would pass unread
+const isBlob = (k, v, o) => DATA_URL.test(v) || (k === "data" && /^[A-Za-z0-9+/=_-]*$/.test(v) && /^image\//.test(
   String((String(o.type || "").includes("/") ? o.type : o.media_type || o.mimeType || o.mime_type || o.mime) || "")));
 function holdPictures(text) {
   let held = [];
@@ -308,7 +428,7 @@ function holdPictures(text) {
 }
 const putPictures = (text, held) => text.replace(/<picture (\d+), kept as it is>/g, (m, n) => held[n - 1] ?? m);
 
-let fileText = "", pictures = [];
+let fileText = "", pictures = [], redactor = null;
 const status = (s) => ($("status").textContent = s);
 $("file").addEventListener("change", async (e) => {
   const f = e.target.files[0]; if (!f) return;
@@ -325,7 +445,8 @@ $("redact").addEventListener("click", async () => {
     const r = new Redactor();
     const [body, held] = holdPictures(text);
     pictures = held;
-    let out = r.applyStructured(body);
+    redactor = r;
+    let out = r.spread(r.applyStructured(body));
     if ($("use-model")?.checked) {
       try { out = r.applyValues(out, await modelValues(out, status)); }
       catch (err) { status(`The privacy model didn't load here (${err.message}). The pattern rules still ran.`); }
@@ -347,6 +468,7 @@ $("save").addEventListener("click", async () => {
   $("err").textContent = ""; $("save").disabled = true;
   try {
     const headers = { "Content-Type": "application/json", "X-CSRF": root.dataset.csrf };
+    [$("title").value, $("notes").value] = redactor.words([$("title").value, $("notes").value], $("out").value);
     const meta = { title: $("title").value, notes: $("notes").value, outcome: $("outcome").value, kind: $("kind").value, show_secrets: true };
     const content = putPictures($("out").value, pictures);
     const file = new Blob([content], { type: "application/x-ndjson" });

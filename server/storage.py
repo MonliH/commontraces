@@ -15,6 +15,12 @@ import os
 from pathlib import Path
 
 
+def cache_control(key: str) -> str:
+    """How long a copy of a file may be kept on its way to a reader. What's public can be taken
+    down again, so no copy outlives that by more than five minutes. The rest is nobody else's."""
+    return "public, max-age=300" if key.startswith(("traces/", "exports/")) else "private, no-store"
+
+
 class LocalStore:
     def __init__(self, root: str):
         self.root = Path(root)
@@ -66,7 +72,7 @@ class S3Store:
         return f"{self.prefix}/{key}" if self.prefix else key
 
     def put(self, key: str, data: bytes, content_type: str | None = None, content_encoding: str | None = None):
-        extra = {}
+        extra = {"CacheControl": cache_control(key)}
         if content_type:
             extra["ContentType"] = content_type
         if content_encoding:
@@ -75,7 +81,8 @@ class S3Store:
 
     def put_file(self, key: str, f, content_type: str | None = None):
         """Like put, from an open file, in parts, so a big export never sits in memory."""
-        self.s3.upload_fileobj(f, self.bucket, self._k(key), ExtraArgs={"ContentType": content_type} if content_type else None)
+        self.s3.upload_fileobj(f, self.bucket, self._k(key),
+                               ExtraArgs={"CacheControl": cache_control(key), **({"ContentType": content_type} if content_type else {})})
 
     def get(self, key: str) -> bytes:
         return self.s3.get_object(Bucket=self.bucket, Key=self._k(key))["Body"].read()
@@ -112,8 +119,12 @@ class S3Store:
         return self.s3.head_object(Bucket=self.bucket, Key=self._k(key))["ContentLength"]
 
     def copy(self, src: str, dst: str):
-        # Server-side copy: the bytes never leave the bucket.
-        self.s3.copy_object(Bucket=self.bucket, Key=self._k(dst), CopySource={"Bucket": self.bucket, "Key": self._k(src)})
+        # Server-side copy: the bytes never leave the bucket. A copy keeps the old file's headers
+        # unless all of them are given again, and a draft's aren't right for a public trace.
+        old = self.s3.head_object(Bucket=self.bucket, Key=self._k(src))
+        self.s3.copy_object(Bucket=self.bucket, Key=self._k(dst), CopySource={"Bucket": self.bucket, "Key": self._k(src)},
+                            MetadataDirective="REPLACE", CacheControl=cache_control(dst), Metadata=old.get("Metadata") or {},
+                            **{k: old[k] for k in ("ContentType", "ContentEncoding") if old.get(k)})
 
 
 def from_env(default_root: str):
