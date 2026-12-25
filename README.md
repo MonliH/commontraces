@@ -172,6 +172,8 @@ Your page counts what you've shared: the number of traces, and the turns and tok
 | Antigravity | `~/.gemini/antigravity-cli/conversations` |
 | Gemini CLI (older sessions) | `~/.gemini/tmp/*/chats` |
 | Qwen Code | `~/.qwen/projects/*/chats` |
+| DeepSeek Harness (DSH) | `~/.dsh/sessions` |
+| Kimi Code | `~/.kimi-code/sessions` |
 | GitHub Copilot CLI | `~/.copilot/session-state` |
 | Cline, Roo Code, Kilo | your editor's `globalStorage/*/tasks` |
 | Continue | `~/.continue/sessions` |
@@ -181,7 +183,7 @@ Your page counts what you've shared: the number of traces, and the turns and tok
 | OpenCode | `~/.local/share/opencode/opencode.db` |
 | Goose | `~/.local/share/goose/sessions/sessions.db` |
 
-OpenAI-style message lists and Hugging Face trace files work too. Antigravity, Cursor, OpenCode and Goose keep sessions in SQLite databases, so use the cli for them: `commontraces list` shows each session, and `prep` reads the database without changing it.
+OpenAI-style message lists and Hugging Face trace files work too. Antigravity, Cursor, OpenCode and Goose keep sessions in SQLite databases, so use the cli for them: `commontraces list` shows each session, and `prep` reads the database without changing it. DeepSeek Harness's `session.v*.jsonl.zstd` files are zstd-compressed; the cli reads them with Python 3.14+'s `compression.zstd`, the `zstandard` package, or the `zstd` command on `PATH`, whichever is installed. For DSH and Kimi Code, subagent sessions are only listed with `--all` (`list --all`, `prep --all`); Kimi Code lists the main agent's `agents/main/wire.jsonl` otherwise.
 
 Each session becomes [Hugging Face's trace format](https://huggingface.co/docs/hub/en/session-traces-format). Instructions the agent adds to your messages (CLAUDE.md, AGENTS.md, system prompts) and metadata like your working directory are dropped.
 

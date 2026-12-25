@@ -2105,6 +2105,143 @@ def from_pi_or_sts(rows):
     return msgs, model, harness
 
 
+# DeepSeek Harness message sources that are harness notices (context, skill lists, approval
+# prompts) rather than what the person typed. Compaction checkpoints are kept: they carry the summary.
+_DSH_HARNESS_SOURCES = {"time-context", "runtime-context", "skill-catalog", "agent-instructions",
+                        "user-approval", "model-selection", "ptc-mode", "subagent-settled"}
+
+
+def from_dsh(rows):
+    """DeepSeek Harness's session.v*.jsonl: each row is an event with data, messages under
+    data.message (or data itself for user/message). surfaceOp replace swaps an earlier span
+    of messages (by seq) for a compaction checkpoint, as the model then saw it."""
+    surface, model = [], None  # [seq, message]
+
+    def put(seq, m, op):
+        if isinstance(op, dict) and op.get("op") == "replace":
+            start, end = op.get("startSeq", 0), op.get("endSeq", 0)
+            idx = next((i for i, (s, _) in enumerate(surface) if start <= s <= end), None)
+            surface[:] = [(s, x) for s, x in surface if not (start <= s <= end)]
+            s = seq if isinstance(seq, (int, float)) else 0
+            if m is not None:
+                at = min(idx, len(surface)) if idx is not None else len(surface)
+                surface.insert(at, (s, m))
+        elif m is not None:
+            surface.append((seq if isinstance(seq, (int, float)) else 0, m))
+
+    for r in rows:
+        t, d, seq, op = r.get("type"), r.get("data") or {}, r.get("seq"), r.get("surfaceOp")
+        if not isinstance(d, dict):
+            continue
+        if t == "request/context":
+            model = d.get("model") or model
+        m = None
+        if t == "user/message":
+            src = (d.get("source") or {}).get("kind")
+            if src not in _DSH_HARNESS_SOURCES:
+                att = []
+                text = _text_of(d.get("content"), att)
+                if text or att:
+                    m = _msg("user", text, attachments=att)
+        elif t == "assistant/message":
+            am = d.get("message") or {}
+            model = am.get("model") or (am.get("source") or {}).get("model") or model
+            text, think, calls = [], [], []
+            for b in am.get("content") or []:
+                bt = b.get("type") if isinstance(b, dict) else None
+                if bt == "tool-call":
+                    calls.append({"id": b.get("id"), "function": {"name": b.get("name"),
+                                                                 "arguments": _args(b.get("arguments", {}))}})
+                elif bt == "reasoning":
+                    think.append(b.get("text", ""))
+                elif bt == "text":
+                    text.append(b.get("text", ""))
+            m = _msg("assistant", "\n".join(x for x in text if x), reasoningContent="\n".join(x for x in think if x),
+                     toolCalls=calls)
+        elif t == "tool/result":
+            tm = d.get("message") or {}
+            att = []
+            m = _msg("tool", _text_of(tm.get("content"), att), toolCallId=tm.get("toolCallId")
+                     or (tm.get("source") or {}).get("callId"), attachments=att)
+        put(seq, m, op)  # system/developer messages and tool/call (already on the assistant message) are left out
+    return [m for _, m in surface], model
+
+
+def from_kimi(rows):
+    """Kimi Code's agents/<id>/wire.jsonl: user messages arrive as context.append_message and
+    assistant turns as content.part / tool.call / tool.result loop events between step.begin and
+    step.end. tool.result has no stepUuid (and step.end shares step.begin's uuid), so each step's
+    assistant message is emitted before its results when the next step or a non-loop event begins."""
+    msgs, model = [], None
+    cur = None  # {"text": [...], "think": [...], "calls": [...], "results": [...]}
+    seen = set()  # (kind, uuid) of parts and calls already taken from the log
+
+    def flush():
+        nonlocal cur
+        if cur is not None and (cur["text"] or cur["think"] or cur["calls"] or cur["results"]):
+            if cur["text"] or cur["think"] or cur["calls"]:
+                msgs.append(_msg("assistant", "\n".join(cur["text"]), reasoningContent="\n".join(cur["think"]),
+                                 toolCalls=cur["calls"]))
+            msgs.extend(cur["results"])
+        cur = None
+
+    def open_cur():
+        nonlocal cur
+        if cur is None:
+            cur = {"text": [], "think": [], "calls": [], "results": []}
+
+    for r in rows:
+        t = r.get("type")
+        if t == "profile.bind":
+            model = model or r.get("modelAlias")
+        elif t == "llm.request":
+            model = r.get("model") or model
+        elif t == "context.apply_compaction":
+            flush()
+            if isinstance(r.get("summary"), str) and r["summary"].strip():
+                msgs.append(summed_up("compaction", r["summary"]))
+        elif t == "context.append_message":
+            flush()
+            m = r.get("message") or {}
+            origin = (m.get("origin") or {}).get("kind") if isinstance(m.get("origin"), dict) else None
+            if m.get("role") == "user" and origin in (None, "user", "shell_command"):
+                att = []
+                m_out = _msg("user", _text_of(m.get("content"), att), attachments=att)
+                if m_out["content"] or m_out.get("attachments"):
+                    msgs.append(m_out)
+        elif t == "context.append_loop_event":
+            ev = r.get("event") or {}
+            et = ev.get("type")
+            if et == "step.begin":
+                flush()
+            elif et == "step.end":
+                flush()
+            elif et in ("content.part", "tool.call"):
+                u = ev.get("uuid")
+                if u and (et, u) in seen:
+                    continue
+                if u:
+                    seen.add((et, u))
+                open_cur()
+                if et == "content.part":
+                    part = ev.get("part") or {}
+                    if part.get("type") == "think" and part.get("think"):
+                        cur["think"].append(part["think"])
+                    elif part.get("type") == "text" and part.get("text"):
+                        cur["text"].append(part["text"])
+                else:
+                    cur["calls"].append({"id": ev.get("toolCallId"), "function": {"name": ev.get("name"),
+                                                                                "arguments": _args(ev.get("args", {}))}})
+            elif et == "tool.result":
+                open_cur()
+                res = ev.get("result")
+                out = res.get("output") if isinstance(res, dict) else res
+                att = []
+                cur["results"].append(_msg("tool", _text_of(out, att), toolCallId=ev.get("toolCallId"), attachments=att))
+    flush()
+    return msgs, model
+
+
 def from_openai_messages(items):
     msgs, model = [], None
     for m in items:
@@ -2139,6 +2276,10 @@ def _detect(raw: str):
             return ("codex",) + _swap(from_codex(rows))
         if types & {"user.message", "assistant.message", "session.start"}:
             return ("copilot-cli",) + _swap(from_copilot(rows))
+        if types & {"user/message", "assistant/message", "tool/result"}:
+            return ("dsh",) + _swap(from_dsh(rows))
+        if types & {"context.append_loop_event", "context.append_message", "turn.prompt"}:
+            return ("kimi-code",) + _swap(from_kimi(rows))
         if any(isinstance(r.get("message"), dict) and "parts" in r["message"] for r in rows):
             return ("qwen-code",) + _swap(from_qwen(rows))
         if "gemini" in types or any("projectHash" in r for r in rows[:1]):
@@ -3000,6 +3141,8 @@ SOURCES = {
               os.environ.get("CODEX_HOME", f"{HOME}/.codex") + "/archived_sessions/**/*.jsonl"],
     "gemini-cli": [f"{HOME}/.gemini/tmp/*/chats/*.json"],
     "qwen-code": [f"{HOME}/.qwen/projects/*/chats/*.jsonl"],
+    "dsh": [f"{os.environ.get('DSH_HOME') or f'{HOME}/.dsh'}/sessions/*/*/session.v*.jsonl.zstd"],
+    "kimi-code": [f"{os.environ.get('KIMI_CODE_HOME') or f'{HOME}/.kimi-code'}/sessions/*/*/agents/*/wire.jsonl"],
     "pi": [f"{HOME}/.pi/agent/sessions/**/*.jsonl"],
     "factory-droid": [f"{HOME}/.factory/sessions/**/*.jsonl"],
     "copilot-cli": [f"{HOME}/.copilot/session-state/**/*.jsonl"],
@@ -3043,7 +3186,12 @@ def discover(include_subagents: bool = False, with_time: bool = False):
     for harness, pats in SOURCES.items():
         for pat in pats:
             for p in glob.glob(pat, recursive=True):
-                if not include_subagents and "/subagents/" in p.replace(os.sep, "/"):
+                norm = p.replace(os.sep, "/")
+                # Kimi's sub-agents live in agents/<id> beside agents/main; DSH names main session
+                # folders session-<id> and sub-agent ones by their bare id.
+                if not include_subagents and ("/subagents/" in norm
+                                              or (harness == "kimi-code" and not norm.endswith("/agents/main/wire.jsonl"))
+                                              or (harness == "dsh" and not os.path.basename(os.path.dirname(p)).startswith("session-"))):
                     continue
                 try:
                     st = os.stat(p)
@@ -3063,14 +3211,49 @@ def _is_sqlite(path: str) -> bool:
         return False
 
 
+def _read_session_text(path: str) -> str:
+    """A session file's text. DeepSeek Harness writes zstd-compressed .zstd files: read them
+    with Python 3.14+'s compression.zstd, the zstandard package, or the zstd command, whichever
+    is here, so the cli stays dependency-free. Failures raise OSError (session_info catches it)."""
+    if not path.endswith((".zst", ".zstd")):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    try:
+        from compression import zstd  # Python 3.14+
+    except ImportError:
+        zstd = None
+    if zstd is not None:
+        try:
+            with open(path, "rb") as f:
+                return zstd.decompress(f.read()).decode("utf-8", "replace")
+        except Exception as e:
+            raise OSError(f"couldn't decompress {path}: {e}") from None
+    try:
+        import zstandard  # optional dependency
+    except ImportError:
+        zstandard = None
+    if zstandard is not None:
+        try:
+            with open(path, "rb") as f, zstandard.ZstdDecompressor().stream_reader(f) as r:
+                return r.read().decode("utf-8", "replace")
+        except Exception as e:
+            raise OSError(f"couldn't decompress {path}: {e}") from None
+    import subprocess
+    try:
+        p = subprocess.run(["zstd", "-dc", path], capture_output=True)
+    except OSError:
+        raise OSError(f"reading {os.path.basename(path)} needs Python 3.14+, the zstandard package, or zstd on PATH") from None
+    if p.returncode != 0:
+        raise OSError(f"zstd couldn't read {path}: {p.stderr.decode('utf-8', 'replace')[:200]}")
+    return p.stdout.decode("utf-8", "replace")
+
+
 def prep(path: str, use_model: bool | None = None, images: bool | None = None) -> tuple[str, Redactor, str]:
     images = KEEP_IMAGES if images is None else images
     if _is_sqlite(path):
         harness, model, msgs, _title = from_sqlite(path, images)
     else:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            raw = f.read()
-        harness, model, msgs = detect_and_convert(raw, images)
+        harness, model, msgs = detect_and_convert(_read_session_text(path), images)
     if not msgs:
         raise SystemExit(f"{path}: no messages found")
     sts = to_sts(harness, model, msgs)  # convert first: drops cwd, ids, metadata
@@ -3113,9 +3296,21 @@ def session_folder(ref: str) -> str | None:
         except sqlite3.Error:
             return None
         return None
+    # Kimi Code keeps cwd in the session's state.json beside agents/, not in wire.jsonl's head.
+    parts = pathlib.Path(ref).parts
+    if len(parts) >= 3 and parts[-1] == "wire.jsonl" and parts[-3] == "agents":
+        try:
+            cwd = json.loads((pathlib.Path(ref).parent.parent.parent / "state.json").read_text(encoding="utf-8")).get("cwd")
+            if cwd:
+                return str(cwd)
+        except (OSError, ValueError):
+            pass
     try:
-        with open(ref, "rb") as f:
-            head = f.read(256 * 1024).decode("utf-8", "replace")
+        if ref.endswith((".zst", ".zstd")):
+            head = _read_session_text(ref)[:256 * 1024]
+        else:
+            with open(ref, "rb") as f:
+                head = f.read(256 * 1024).decode("utf-8", "replace")
     except OSError:
         return None
     m = _DIR_KEY.search(head)
@@ -3174,8 +3369,7 @@ def _summary_text(path: str) -> tuple[str, str, int, int]:
     if _is_sqlite(path):
         harness, model, msgs, _t = from_sqlite(path)
     else:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            harness, model, msgs = detect_and_convert(f.read())
+        harness, model, msgs = detect_and_convert(_read_session_text(path))
     first = next((m.get("content") for m in msgs if m.get("role") == "user"
                   and isinstance(m.get("content"), str) and m["content"].strip()), "") or ""
     first = Redactor().apply_rules(re.sub(r"\s+", " ", first).strip()[:400])
