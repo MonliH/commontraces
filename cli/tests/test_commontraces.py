@@ -73,6 +73,23 @@ def test_codex_import():
     assert [m["role"] for m in msgs] == ["user","assistant","tool","assistant"]
     assert msgs[1]["toolCalls"][0]["id"] == "c1"
 
+def test_codex_reasoning_in_a_row_is_kept():
+    def thought(*said):
+        return {"type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":t} for t in said],"encrypted_content":"x"}}
+    def read(*rows):
+        user = {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}
+        end = {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}}
+        msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in (user, *rows, end)))[2]
+        assert [m["role"] for m in msgs] == ["user", "assistant", "assistant"] and msgs[2]["content"] == "ok"
+        return msgs[1]
+    assert read(thought("one"), thought())["reasoningContent"] == "one"   # an encrypted one doesn't wipe it
+    assert read(thought("one"), thought("two"))["reasoningContent"] == "one\ntwo"
+    assert read(thought(), thought("two"))["reasoningContent"] == "two"
+    assert read(thought(), thought())["reasoningContent"] == "[reasoning]"   # never a blank step
+    call = {"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{}","call_id":"c"}}
+    m = read(thought("one"), call, thought())
+    assert m["reasoningContent"] == "one" and m["toolCalls"][0]["id"] == "c"
+
 def test_gemini_and_openai():
     g = {"messages":[{"type":"user","content":"q"},{"type":"gemini","content":"a","model":"gemini-x","toolCalls":[{"id":"1","name":"ls","args":{},"result":[{"functionResponse":{"response":{"output":"f"}}}]}]}]}
     h, model, msgs = ct.detect_and_convert(json.dumps(g))

@@ -1615,3 +1615,23 @@ def test_metrics_count_what_is_public_hour_by_hour():
     assert total(fresh())["traces"] == total(d1)["traces"]
     a.post(f"/item/{iid}/delete", data={"csrf": ca})
     assert total(fresh())["traces"] == total(d1)["traces"] - 1 and total(A.metrics_data())["tokens"] == total(d0)["tokens"]
+
+
+def test_a_trace_where_the_model_never_answered_is_refused():
+    c, csrf = client("noreply")
+    def send(*replies, harness="pi"):
+        msgs = [{"role": "user", "content": "look at my files " + str(len(replies))}, *({"role": "assistant", **r} for r in replies)]
+        return c.post("/api/draft", json={"title": "look at my files", "content": ct.to_sts(harness, None, msgs)}, headers={"X-CSRF": csrf})
+    blank = {"content": "", "model": "m"}
+    for harness in ("pi", "codex"):
+        r = send(blank, blank, harness=harness)
+        assert r.status_code == 400 and "one model reply" in r.text
+    assert send({"content": "\n\n"}).status_code == 400
+    assert send({"content": "", "reasoningContent": "[reasoning]"}).status_code == 400   # only a stand-in for it
+    # in the other formats too, where a blank step is still read as one
+    raw = json.dumps({"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": ""}]})
+    assert c.post("/api/draft", json={"title": "say hi", "content": raw}, headers={"X-CSRF": csrf}).status_code == 400
+    # any one of text, reasoning or a tool call is an answer
+    assert send(blank, {"content": "hello"}).status_code == 200
+    assert send({"content": "", "reasoningContent": "hmm"}).status_code == 200
+    assert send({"content": "", "toolCalls": [{"id": "t", "function": {"name": "read", "arguments": "{}"}}]}).status_code == 200

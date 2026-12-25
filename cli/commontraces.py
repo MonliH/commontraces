@@ -40,7 +40,7 @@ import urllib.error
 import urllib.request
 import zlib
 
-__version__ = "0.4.12"
+__version__ = "0.4.13"
 
 # ---------------------------------------------------------------------------
 # Redaction rules. The server serves these as /rules.json and the browser
@@ -1716,6 +1716,18 @@ def _msg(role, content="", **kw):
     return m
 
 
+NO_REASONING = "[reasoning]"  # stands where Codex kept its reasoning encrypted, with no summary to show
+
+
+def has_reply(m: dict) -> bool:
+    """Whether a message is the model saying or doing something: text, a picture, reasoning
+    or a tool call. A call that failed leaves a message with none of them."""
+    if m.get("role") != "assistant":
+        return False
+    think = str(m.get("reasoningContent") or "").strip()
+    return bool(str(m.get("content") or "").strip() or m.get("attachments") or m.get("toolCalls") or (think and think != NO_REASONING))
+
+
 def _lines(raw: str, lenient: bool = False):
     """JSONL rows, or None if a line isn't JSON. Lines end at "\n" only:
     str.splitlines also breaks at U+2028 and friends, which JSON allows inside
@@ -1959,9 +1971,11 @@ def from_codex(rows):
         elif t == "reasoning":
             txt = _text_of(p.get("summary")) or _text_of(p.get("content"))
             if msgs and msgs[-1]["role"] == "assistant" and not msgs[-1]["content"]:
-                msgs[-1]["reasoningContent"] = txt
+                if txt:  # several in a row are one step: each adds to it, and one with nothing to show changes nothing
+                    had = msgs[-1].get("reasoningContent")
+                    msgs[-1]["reasoningContent"] = f"{had}\n{txt}" if had and had != NO_REASONING else txt
             else:
-                msgs.append(_msg("assistant", "", reasoningContent=txt or "[reasoning]"))
+                msgs.append(_msg("assistant", "", reasoningContent=txt or NO_REASONING))
         elif t in ("function_call", "custom_tool_call", "local_shell_call"):
             args = p.get("arguments") if t == "function_call" else p.get("input") or p.get("action")
             call = {"id": p.get("call_id") or p.get("id"), "function": {"name": p.get("name") or "shell", "arguments": _args(args)}}
@@ -2057,7 +2071,6 @@ def from_pi_or_sts(rows):
         if not isinstance(m, dict):
             continue
         role = m.get("role")
-        model = m.get("model") or model
         # A trace in the shared format has its pictures beside the text, already numbered.
         att = [a for a in m.get("attachments") or [] if isinstance(a, dict)] if isinstance(m.get("attachments"), list) else []
         content = m.get("content")
@@ -2080,9 +2093,15 @@ def from_pi_or_sts(rows):
                     text.append(_text_of([b], att))
         else:
             text.append(_text_of(content, att))
-        msgs.append(_msg(role if role in ("user", "assistant", "system") else "user", "\n".join(x for x in text if x),
-                         reasoningContent="\n".join(x for x in think if x), toolCalls=calls, model=m.get("model"),
-                         attachments=att))
+        msg = _msg(role if role in ("user", "assistant", "system") else "user", "\n".join(x for x in text if x),
+                   reasoningContent="\n".join(x for x in think if x), toolCalls=calls, model=m.get("model"),
+                   attachments=att)
+        # pi keeps a row for a call that failed, with nothing in it but the error. It isn't a
+        # step, and the model it was sent to isn't the one that did the work.
+        if role == "assistant" and not has_reply(msg) and not msg.get("reasoningContent"):
+            continue
+        model = m.get("model") or model
+        msgs.append(msg)
     return msgs, model, harness
 
 

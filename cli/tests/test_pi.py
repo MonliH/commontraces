@@ -52,3 +52,25 @@ def test_files_without_a_tree_are_read_whole():
     # what was converted once reads back the same, so the site sees the same trace
     msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in [HEAD, row("a", None, "user", "one"), row("b", "a", "assistant", "two")]))[2]
     assert ct.msgs_sha(ct.detect_and_convert(ct.to_sts("pi", None, msgs, "t"))[2]) == ct.msgs_sha(msgs)
+
+
+def failed(i, parent, model):
+    return {"type": "message", "id": i, "parentId": parent, "message": {
+        "role": "assistant", "content": [], "model": model, "stopReason": "error", "errorMessage": "404 no such model"}}
+
+
+def test_a_call_that_failed_is_not_a_step():
+    ok = row("c", "b", "assistant", "done")
+    ok["message"]["model"] = "good"
+    rows = [HEAD, row("a", None, "user", "build it"), failed("b", "a", "bad"), ok, failed("d", "c", "worse")]
+    _, model, msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in rows))
+    assert [(m["role"], m["content"]) for m in msgs] == [("user", "build it"), ("assistant", "done")]
+    assert model == "good"   # and not the last one that was tried
+    # one that broke off part way keeps what it had said, and a tool call needs no words
+    rows[2]["message"]["content"] = [{"type": "thinking", "thinking": "hmm"}]
+    rows[4]["message"]["content"] = [{"type": "toolCall", "id": "t", "name": "read", "arguments": {}}]
+    msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in rows))[2]
+    assert len(msgs) == 4 and msgs[1]["reasoningContent"] == "hmm" and msgs[3]["toolCalls"][0]["id"] == "t"
+    # blank steps in the shared format, from a cli before this, go the same way
+    old = ct.to_sts("pi", None, [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "", "model": "bad"}])
+    assert [m["role"] for m in ct.detect_and_convert(old)[2]] == ["user"]

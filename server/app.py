@@ -1769,7 +1769,7 @@ def api_draft(request: Request, body: bytes = Depends(body_of)):
                 raise HTTPException(400, f"couldn't read this as a trace: {e}. Upload it as an artifact instead.")
             n_msgs = len(msgs)
             n_tools = sum(len(m.get("toolCalls") or []) for m in msgs)
-            if n_msgs < 2 or not any(m["role"] == "assistant" for m in msgs):
+            if n_msgs < 2 or not any(ct.has_reply(m) for m in msgs):  # a reply with nothing in it isn't one
                 raise HTTPException(400, "a trace needs at least one user message and one model reply")
             junk = ct.not_a_session(ct.session_text(msgs))
             if junk:
