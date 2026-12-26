@@ -185,6 +185,25 @@ def test_folder_patterns(tmp_path, monkeypatch):
     assert ct.short_dir("/home/jane/x") == "~/x" and ct.short_dir("/home/janet/x") == "/home/janet/x"
 
 
+@pytest.mark.parametrize("env, folder", [
+    ({}, "~/.pi/agent/sessions"),
+    ({"PI_CODING_AGENT_DIR": "", "PI_CODING_AGENT_SESSION_DIR": ""}, "~/.pi/agent/sessions"),
+    ({"PI_CODING_AGENT_DIR": "~/pi"}, "~/pi/sessions"),
+    ({"PI_CODING_AGENT_DIR": "~/pi", "PI_CODING_AGENT_SESSION_DIR": "~/elsewhere"}, "~/elsewhere"),
+])
+def test_where_pi_keeps_its_sessions(tmp_path, env, folder):
+    f = tmp_path / folder[2:] / "--home-jane-oss--" / "s.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text("{}\n")
+    base = {k: v for k, v in os.environ.items() if not k.startswith("PI_CODING_AGENT_")}
+    p = subprocess.run([sys.executable, "-c", "import commontraces as ct, glob, json; "
+                        "print(json.dumps(glob.glob(ct.SOURCES['pi'][0], recursive=True)))"],
+                       cwd=os.path.dirname(ct.__file__), capture_output=True, text=True, timeout=60,
+                       env=dict(base, HOME=str(tmp_path), USERPROFILE=str(tmp_path), **env))
+    assert p.returncode == 0, p.stderr
+    assert [os.path.normpath(x) for x in json.loads(p.stdout)] == [str(f)]
+
+
 def test_login_started_elsewhere_names_the_site(tmp_path, monkeypatch):
     monkeypatch.delenv("COMMONTRACES_SITE", raising=False)
     assert ct.site_of() == ct.DEFAULT_SITE

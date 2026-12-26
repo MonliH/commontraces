@@ -177,7 +177,8 @@ Your page counts what you've shared: the number of traces, and the turns and tok
 | GitHub Copilot CLI | `~/.copilot/session-state` |
 | Cline, Roo Code, Kilo | your editor's `globalStorage/*/tasks` |
 | Continue | `~/.continue/sessions` |
-| Pi, Factory Droid | `~/.pi/agent/sessions`, `~/.factory/sessions` |
+| Pi | `~/.pi/agent/sessions`, or where `PI_CODING_AGENT_DIR` or `PI_CODING_AGENT_SESSION_DIR` says |
+| Factory Droid | `~/.factory/sessions` |
 | Cursor (editor) | `Cursor/User/globalStorage/state.vscdb` in your app data folder |
 | Cursor CLI | `~/.cursor/chats` |
 | OpenCode | `~/.local/share/opencode/opencode.db` |

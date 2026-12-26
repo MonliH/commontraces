@@ -2994,13 +2994,15 @@ def from_sqlite(ref: str, images: bool = True):
 # Discovery: where harnesses keep sessions on disk.
 # ---------------------------------------------------------------------------
 HOME = os.path.expanduser("~")
+_PI = os.path.expanduser(os.environ.get("PI_CODING_AGENT_SESSION_DIR")
+                         or (os.environ.get("PI_CODING_AGENT_DIR") or f"{HOME}/.pi/agent") + "/sessions")
 SOURCES = {
     "claude-code": [os.environ.get("CLAUDE_CONFIG_DIR", f"{HOME}/.claude") + "/projects/**/*.jsonl"],
     "codex": [os.environ.get("CODEX_HOME", f"{HOME}/.codex") + "/sessions/**/*.jsonl",
               os.environ.get("CODEX_HOME", f"{HOME}/.codex") + "/archived_sessions/**/*.jsonl"],
     "gemini-cli": [f"{HOME}/.gemini/tmp/*/chats/*.json"],
     "qwen-code": [f"{HOME}/.qwen/projects/*/chats/*.jsonl"],
-    "pi": [f"{HOME}/.pi/agent/sessions/**/*.jsonl"],
+    "pi": [f"{_PI}/**/*.jsonl"],
     "factory-droid": [f"{HOME}/.factory/sessions/**/*.jsonl"],
     "copilot-cli": [f"{HOME}/.copilot/session-state/**/*.jsonl"],
     "gemini-cli-log": [f"{HOME}/.gemini/tmp/*/chats/*.jsonl"],
