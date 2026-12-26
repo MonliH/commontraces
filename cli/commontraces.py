@@ -5179,6 +5179,8 @@ def _remind_command(agent: str) -> str:
     run += ["remind", "--for", agent]
     if os.name == "nt":
         import subprocess
+        if agent == "claude-code":  # it runs hooks in Git Bash, which drops a bare backslash
+            run = [x.replace("\\", "/") for x in run]
         return subprocess.list2cmdline(run)
     return f"[ ! -e {shlex.quote(guard)} ] || {' '.join(shlex.quote(x) for x in run)}"
 

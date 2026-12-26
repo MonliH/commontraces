@@ -2,7 +2,7 @@
 
 Everything runs in a throwaway home with made-up sessions. Nothing here reads or
 changes the real ~/.claude, ~/.codex or ~/.gemini."""
-import json, os, pathlib, stat, subprocess, sys, time, urllib.request
+import json, os, pathlib, shlex, shutil, stat, subprocess, sys, time, urllib.request
 import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 import commontraces as ct
@@ -564,6 +564,19 @@ def test_the_command_uses_the_installed_program(home, monkeypatch):
     os.unlink(exe)
     p = run_hook(home, command)
     assert (p.returncode, p.stdout, p.stderr) == (0, "", "")
+
+
+def test_the_command_on_windows_survives_git_bash(monkeypatch):
+    """Claude Code runs hooks in Git Bash there, and sh reads a bare backslash as an escape."""
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    for exe in ("C:\\Python\\python.exe", "C:\\Program Files\\Python\\python.exe"):
+        with monkeypatch.context() as m:
+            m.setattr(sys, "executable", exe)
+            m.setattr(os, "name", "nt")
+            command = ct._remind_command("claude-code")
+        words = shlex.split(command)
+        assert words[0] == exe.replace("\\", "/") and words[2:] == ["remind", "--for", "claude-code"]
+        assert "\\" not in command
 
 
 def test_a_cache_it_cannot_write_is_not_an_error(home):
