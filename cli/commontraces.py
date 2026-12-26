@@ -3579,10 +3579,14 @@ def resolve(target: str, include_sub: bool = False) -> str:
 
 
 def default_name(path: str) -> str:
+    """What a session's cleaned copy is called. Some agents give every session's file one
+    name (Copilot CLI's events.jsonl, Cline's api_conversation_history.json), so the end
+    comes from the whole path: a copy another session wrote over would be uploaded as this one."""
     base = path.rpartition("#")[2] if "#" in path else os.path.splitext(os.path.basename(path))[0]
     if os.path.basename(path) == "store.db":  # Cursor CLI: the chat's folder names it
         base = os.path.basename(os.path.dirname(path))
-    return re.sub(r"[^\w.-]", "_", base.replace(".cleaned", ""))[:40]
+    own = hashlib.sha256(os.fsencode(os.path.abspath(path))).hexdigest()[:10]
+    return re.sub(r"[^\w.-]", "_", base.replace(".cleaned", ""))[:40] + "-" + own
 
 
 def review_path(cleaned: str) -> str:

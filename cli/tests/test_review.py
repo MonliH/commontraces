@@ -251,3 +251,21 @@ def test_what_a_model_tags_and_the_cli_leaves_in(monkeypatch):
     for raw, label in (("USERNAME", "USER"), ("GOV_ID", "GOV_ID"), ("FINANCIAL", "ACCOUNT"), ("DOB", "BIRTHDATE"), ("ID", "ID"),
                        ("IP", "IP"), ("ORG", "COMPANY"), ("PERSON", "PERSON")):
         assert ct.placeholder_label(raw) == label, raw
+
+
+@pytest.mark.parametrize("name", ["events.jsonl", "api_conversation_history.json"])  # Copilot CLI's, and Cline's
+def test_sessions_with_one_file_name_keep_their_own_cleaned_copies(tmp_path, monkeypatch, name):
+    rows = []
+    for word in ("plum", "fennel"):
+        f = tmp_path / word / name
+        f.parent.mkdir()
+        f.write_text(json.dumps([{"role": "user", "content": f"fix the {word} parser"}, {"role": "assistant", "content": "Done."}]))
+        r = ct.prepare(str(f), False)  # the review cleans them all first, and uploads the copies after
+        rows.append({"path": str(f), "cleaned": r["path"], "title": r["suggested_title"], "messages": 2})
+        assert ct.prepare(str(f), False)["path"] == r["path"]  # cleaned again, it's the same file
+    sent = []
+    monkeypatch.setattr(ct, "upload_draft", lambda site, tok, text, title, *a, **k:
+                        sent.append((title, text)) or {"id": len(sent), "review_url": "https://ct.example"})
+    ct.upload_batch("https://ct.example", "token", rows, interactive=False, yes=True, model=False, say=lambda *_: None)
+    assert [title for title, _ in sent] == ["fix the plum parser", "fix the fennel parser"]
+    assert all(title in text for title, text in sent)
