@@ -57,7 +57,8 @@ def test_the_model_runs_after_the_rules_and_says_what_it_left(tmp_path, monkeypa
     assert [(u["text"], u["label"], u["score"], u["line"]) for u in r["model"]["unsure"]] == [("Wen Oduya", "PERSON", 0.4, 4)]
 
     review = json.load(open(r["review"]))
-    assert r["review"] == str(tmp_path / "s.review.json") and stat.S_IMODE(os.stat(r["review"]).st_mode) == 0o600
+    assert r["review"] == str(tmp_path / "s.review.json")
+    assert os.name == "nt" or stat.S_IMODE(os.stat(r["review"]).st_mode) == 0o600
     assert review["model"] == {"name": "jonathanli/commontraces-redactor", "ran": True, "replaced": 2}
     assert review["unsure"][0]["text"] == "Wen Oduya" and "under the 0.5" in review["unsure"][0]["why"]
     assert {x["placeholder"] for x in review["replaced"]} == {"[PERSON_1]", "[ADDRESS_1]"}

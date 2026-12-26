@@ -176,8 +176,8 @@ def test_half_written_last_line():
 def test_folder_patterns(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     here = ct.short_dir(str(tmp_path))
-    assert ct.folder_arg("work") == here + "/work"
-    assert ct.folder_arg("src/acme-*") == here + "/src/acme-*"      # a relative pattern is under this folder
+    assert ct.folder_arg("work") == os.path.join(here, "work")
+    assert ct.folder_arg("src/acme-*") == os.path.join(here, "src", "acme-*")      # a relative pattern is under this folder
     assert ct.folder_arg("*/secret-*") == "*/secret-*"               # a leading * matches anywhere
     assert ct.folder_matches(str(tmp_path / "src" / "acme-api" / "x"), ct.folder_arg("src/acme-*"))
     assert not ct.folder_matches(str(tmp_path / "src" / "other"), ct.folder_arg("src/acme-*"))
@@ -221,7 +221,7 @@ def some_sessions(tmp_path, monkeypatch):
     order = []
     for name, harness, cwd, days, text in spec:
         f = tmp_path / f"{name}.jsonl"
-        f.write_text(raw(text, cwd=cwd))
+        f.write_text(raw(text, cwd=os.path.abspath(cwd)))  # on Windows, with a drive
         order.append((harness, str(f), 300, now - days * 86400))
     monkeypatch.setattr(ct, "discover", lambda sub=False, with_time=False: order if with_time else [x[:3] for x in order])
     return order, now
@@ -241,7 +241,7 @@ def test_narrowing_the_list(tmp_path, monkeypatch):
     # the numbers are still the ones from the whole list, so `upload 2` means the same session
     assert [r["n"] for r in ct.sessions(limit=None, agents=["codex"])] == [2]
     # an excluded folder stays out, whatever is asked for
-    ct.save_config({"exclude": ["/home/jane/oss/other"]})
+    ct.save_config({"exclude": [os.path.abspath("/home/jane/oss/other")]})
     assert first(folders=["/home/jane/oss"]) == ["fix the parser", "add retries", "write the docs"]
     # from the command line
     ask = lambda **kw: type("A", (), dict(dict(folder=None, since=None, until=None, agent=None), **kw))()
@@ -271,7 +271,7 @@ def test_sessions_counted_by_folder(tmp_path, monkeypatch, capsys):
     assert ct.main(["list", "--by-folder", "-n", "2"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("5 sessions in 4 folders.\n\nsessions  last  folder")
-    assert "/home/jane/oss/tool " in out and "fix the parser" in out and "billing" not in out
+    assert os.path.abspath("/home/jane/oss/tool") + " " in out and "fix the parser" in out and "billing" not in out
     assert "2 more folders hold 2 sessions. `-n 4` shows every folder." in out
     assert ct.main(["list", "--by-folder", "--folder", "/home/jane/oss", "--json"]) == 0
     got = json.loads(capsys.readouterr().out)

@@ -161,7 +161,8 @@ def test_subagents_folders_and_listing(tmp_path, monkeypatch):
     assert [(m["role"], m["content"]) for m in ct.from_sqlite(top)[2]][3] == ("system", "Message from Helper (self):\nPLUM")
     assert [(m["role"], m["content"]) for m in ct.from_sqlite(kid)[2]] == [
         ("user", "say PLUM"), ("assistant", ""), ("tool", 'Message sent to "top".'), ("assistant", "PLUM")]
-    assert ct.session_folder(top) == "/home/jane/my tool" and ct.session_folder(kid) == "/home/jane/oss/tool"
+    assert ct.session_folder(top) == "/home/jane/my tool".replace("/", os.sep)
+    assert ct.session_folder(kid) == "/home/jane/oss/tool".replace("/", os.sep)
     for k in ct.SQLITE_SOURCES:
         monkeypatch.setitem(ct.SQLITE_SOURCES, k, [])
     monkeypatch.setitem(ct.SQLITE_SOURCES, "antigravity", [str(tmp_path / "antigravity-cli" / "conversations" / "*.db")])

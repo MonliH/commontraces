@@ -18,7 +18,8 @@ def home(tmp_path, monkeypatch):
     """A home of its own for each test. The network is closed, and nothing is left running."""
     h = tmp_path / "home"
     h.mkdir()
-    for k, v in (("HOME", h), ("USERPROFILE", h), ("XDG_CONFIG_HOME", h / ".config"), ("XDG_CACHE_HOME", h / ".cache")):
+    for k, v in (("HOME", h), ("USERPROFILE", h), ("XDG_CONFIG_HOME", h / ".config"), ("XDG_CACHE_HOME", h / ".cache"),
+                 ("APPDATA", h / ".config"), ("LOCALAPPDATA", h / ".cache")):
         monkeypatch.setenv(k, str(v))
     monkeypatch.setenv("COMMONTRACES_OFFLINE", "1")
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
@@ -81,7 +82,7 @@ def cli(capsys, *args):
     capsys.readouterr()
     code = ct.main(list(args))
     out = capsys.readouterr()
-    return code, out.out, out.err
+    return code, out.out.replace(os.sep, "/"), out.err
 
 
 # --- when a line shows ---------------------------------------------------------
@@ -188,6 +189,7 @@ def test_a_cold_start_does_a_little_now_and_the_rest_later(home, monkeypatch, ca
     assert not LATER
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="without fork nothing is left to be read, so the line doesn't wait")
 def test_out_of_time_means_next_time(home, monkeypatch):
     a = session(home, "a")
     assert "have 1 finished session to share" in line(T0)
@@ -352,8 +354,9 @@ def test_claude_code_round_trip(home, capsys):
     assert added["matcher"] == "startup" and added["hooks"][0]["type"] == "command" and added["hooks"][0]["timeout"] == 5
     assert added["hooks"][0]["command"].endswith(" remind --for claude-code")
     assert {k: v for k, v in doc.items() if k != "hooks"} == {k: v for k, v in before.items() if k != "hooks"}
-    assert doc["hooks"]["PreToolUse"] == before["hooks"]["PreToolUse"] and "Zoë" in path.read_text()
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o640 and os.listdir(path.parent) == ["settings.json"]
+    assert doc["hooks"]["PreToolUse"] == before["hooks"]["PreToolUse"] and "Zoë" in path.read_text(encoding="utf-8")
+    assert os.name == "nt" or stat.S_IMODE(os.stat(path).st_mode) == 0o640
+    assert os.listdir(path.parent) == ["settings.json"]
     once = path.read_bytes()
     code, out, _ = cli(capsys, "remind", "on", "claude-code")
     assert code == 0 and out.startswith("Claude Code: already on") and path.read_bytes() == once
@@ -452,7 +455,7 @@ def test_antigravity_round_trip(home, capsys):
     assert list(doc) == ["commontraces"] and list(doc["commontraces"]) == ["SessionStart"]
     (hook,) = doc["commontraces"]["SessionStart"]
     assert hook["type"] == "command" and hook["timeout"] == 5 and hook["command"].endswith(" remind --for antigravity")
-    assert os.path.isabs(hook["command"].split(" || ")[1].split()[0])  # its hooks don't get a login shell's PATH
+    assert os.path.isabs(hook["command"].split(" || ")[-1].split()[0].strip('"'))  # its hooks don't get a login shell's PATH
     assert "Antigravity: already on" in cli(capsys, "remind", "on", "agy")[1]
     assert cli(capsys, "remind", "off", "antigravity")[1] == "Antigravity: off\n" and not path.exists()
     before = {"lint": {"PostToolUse": [{"type": "command", "command": "lint"}], "SessionStart": [{"type": "command", "command": "hello"}]}}
@@ -794,7 +797,7 @@ def test_when_it_does_not_update_itself(copy, monkeypatch, capsys):
     os.chmod(mine, 0o444)
     os.chmod(mine.parent, 0o555)
     try:
-        if os.geteuid() != 0:
+        if os.name != "nt" and os.geteuid() != 0:  # Windows lets you write in a read-only folder
             assert "isn't yours to change" in ct.update_blocked()
     finally:
         os.chmod(mine.parent, 0o755)

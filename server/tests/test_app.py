@@ -1,6 +1,7 @@
 import html, json, os, re, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 os.environ["CP_DATA_DIR"] = tempfile.mkdtemp()
+import pytest
 from fastapi.testclient import TestClient
 import app as A
 import commontraces as ct
@@ -241,6 +242,7 @@ def test_contribute_page_has_the_steps_then_the_upload_form():
     assert "root.dataset.modelRevision" in js and "privacy-filter" not in js and "875" not in page
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in is a script")
 def test_gitleaks_reads_an_upload_after_the_rules(tmp_path, monkeypatch):
     """Where gitleaks is installed, an upload it still finds a secret in is refused. The
     cli is told the rows and the rule. The upload page asks for the values too, so it
