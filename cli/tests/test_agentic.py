@@ -173,6 +173,36 @@ def test_half_written_last_line():
     assert len(ct.detect_and_convert(cut)[2]) == 2     # reading a session does
 
 
+def test_an_excluded_folder_far_into_the_file(tmp_path):
+    """A long attachment can come before the first row that says where a session ran."""
+    f = tmp_path / "s.jsonl"
+    long = json.dumps({"type": "attachment", "content": "x" * 300_000}) + "\n"
+    call = json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "input": {"cwd": "/home/jane/oss"}}]}}) + "\n"
+    f.write_text(long + call + raw("hello", cwd="/home/jane/work/api"))
+    assert ct.session_folder(str(f)) == "/home/jane/work/api"  # and not the folder a tool was given
+    assert not ct.folder_allowed(ct.session_folder(str(f)), {"exclude": ["/home/jane/work"]})
+    f.write_text(long + json.dumps({"type": "session_meta", "payload": {"cwd": "/home/jane/work/api"}}) + "\n")  # Codex
+    assert ct.session_folder(str(f)) == "/home/jane/work/api"
+    f.write_text(long + '["cwd"]\n{"cwd": \n{"cwd": null}\n')  # nothing to find, and nothing to trip on
+    assert ct.session_folder(str(f)) is None
+
+
+@pytest.mark.parametrize("key, value, folder", [
+    ("cwd", "C:/Users/jane/work", "C:/Users/jane/work"),
+    ("cwd", "C:\\Users\\jane\\work", "C:\\Users\\jane\\work"),
+    ("cwd", "\\\\server\\share\\work", "\\\\server\\share\\work"),
+    ("workspaceDirectory", "/home/jane/work", "/home/jane/work"),                    # Continue's cli
+    ("workspaceDirectory", "file:///home/jane/my%20work", "/home/jane/my work"),     # Continue in an editor
+    ("workspaceDirectory", "file:///c%3A/Users/jane/work", "c:/Users/jane/work"),
+    ("workspaceDirectory", "file://server/share/work", "//server/share/work"),
+])
+def test_the_ways_a_folder_is_written(tmp_path, key, value, folder):
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps({"sessionId": "s", key: value, "history": []}))
+    assert ct.session_folder(str(f)) == folder
+    assert not ct.folder_allowed(folder, {"exclude": [folder]})
+
+
 def test_folder_patterns(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     here = ct.short_dir(str(tmp_path))

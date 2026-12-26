@@ -3081,15 +3081,40 @@ def prep(path: str, use_model: bool | None = None, images: bool | None = None) -
     return out, red, harness
 
 
-CACHE_VERSION = 9  # bump when what is kept about a session changes, so cached entries are redone
+CACHE_VERSION = 10  # bump when what is kept about a session changes, so cached entries are redone
 
 
 # ---------------------------------------------------------------------------
 # Folders: which projects' sessions to show and share. Set with
 # `commontraces include ~/oss` and `commontraces exclude ~/work`.
 # ---------------------------------------------------------------------------
-_DIR_KEY = re.compile(r'"(?:cwd|working_dir|workingDirectory|workspaceRoot|project_root|projectRoot|directory)"\s*:\s*'
-                      r'"((?:/|~/|[A-Za-z]:\\\\)(?:[^"\\]|\\.){0,400})"')
+_DIR_KEY = re.compile(r'"(?:cwd|working_dir|workingDirectory|workspaceRoot|project_root|projectRoot|directory|workspaceDirectory)"\s*:\s*'
+                      r'"((?:/|~/|file://|[A-Za-z]:(?:/|\\\\)|\\\\\\\\)(?:[^"\\]|\\.){0,400})"')
+
+
+def _row_folder(ref: str) -> str | None:
+    """The folder in the first row that names one, however far down it is. Whole rows are
+    read, so a tool call that happens to take a "cwd" isn't mistaken for the session's."""
+    with open(ref, "rb") as f:
+        for line in f:
+            if b'"cwd"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            for d in (row, row.get("payload")) if isinstance(row, dict) else ():  # Codex keeps it in the payload
+                if isinstance(d, dict) and isinstance(d.get("cwd"), str) and d["cwd"]:
+                    return d["cwd"]
+    return None
+
+
+def _uri_folder(uri: str) -> str:
+    """file:///c%3A/Users/jane/x, which Continue keeps in an editor, as c:/Users/jane/x."""
+    p = urllib.parse.unquote(uri[len("file://"):])
+    if re.match(r"/[A-Za-z]:", p):
+        return p[1:]
+    return p if p.startswith("/") else "//" + p  # file://server/share
 
 
 def session_folder(ref: str) -> str | None:
@@ -3116,15 +3141,16 @@ def session_folder(ref: str) -> str | None:
     try:
         with open(ref, "rb") as f:
             head = f.read(256 * 1024).decode("utf-8", "replace")
+        m = _DIR_KEY.search(head)
+        if not m:
+            return _row_folder(ref)  # a long attachment can come before the first row with a folder
     except OSError:
         return None
-    m = _DIR_KEY.search(head)
-    if not m:
-        return None
     try:
-        return json.loads('"' + m.group(1) + '"')
+        folder = json.loads('"' + m.group(1) + '"')
     except ValueError:
-        return m.group(1)
+        folder = m.group(1)
+    return _uri_folder(folder) if folder.startswith("file://") else folder
 
 
 def _norm_dir(p: str) -> str:
