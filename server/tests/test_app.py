@@ -973,6 +973,8 @@ def test_for_search_engines():
             ) in html.unescape(anon.get("/faq").text)
     faq = html.unescape(anon.get("/faq").text)
     assert '<h2 id="hugging-face"><a href="#hugging-face">Why not just upload to Hugging Face?</a></h2>' in faq
+    assert '<h2 id="language"><a href="#language">Do my traces have to be in English?</a></h2>' in faq
+    assert "Traces in any language are welcome" in faq
     assert "in one place, all under CC0 (public domain). On Hugging Face, agent traces are spread across many separate datasets." in faq
     # the model paragraph names the model the cli installs, and links to it
     assert f'<a href="https://huggingface.co/{ct.DEFAULT_MODEL}">{ct.DEFAULT_MODEL}</a>) made for coding agent traces' in anon.get("/faq").text and "Everything published here is CC0" in front
