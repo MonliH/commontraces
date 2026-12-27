@@ -234,3 +234,15 @@ def test_no_text_holds_the_rules_up():
         t0 = time.time()
         ct.scan_secrets(json.dumps({"type": "message", "message": {"role": "tool", "content": text}}) + "\n")
         assert time.time() - t0 < 5, text[:40]
+
+def test_claude_code_synthetic_model_not_used_as_trace_model():
+    # Claude Code marks assistant rows it produced without an API call (tool-call rows, interrupts,
+    # "No response requested.") with model "<synthetic>". That placeholder must not become the
+    # trace's model when it is the last assistant row.
+    rows = [
+      {"type":"user","sessionId":"s","uuid":"1","message":{"role":"user","content":"fix it"}},
+      {"type":"assistant","sessionId":"s","uuid":"2","message":{"id":"m1","model":"claude-x","role":"assistant","content":[{"type":"text","text":"done"}]}},
+      {"type":"assistant","sessionId":"s","uuid":"3","message":{"id":"m2","model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"No response requested."}]}},
+    ]
+    h, model, msgs = ct.detect_and_convert("\n".join(json.dumps(r) for r in rows))
+    assert h == "claude-code" and model == "claude-x"

@@ -1798,9 +1798,13 @@ def from_claude_code(rows):
         if t not in ("user", "assistant") or r.get("isMeta"):
             continue
         if t == "assistant":
-            model = m.get("model") or model
+            mm = m.get("model")
+            # Claude Code writes model "<synthetic>" on assistant rows it made without an API call
+            # (tool-call rows, interrupts, error notices). Keep the real model, not that placeholder.
+            if mm and mm != "<synthetic>":
+                model = mm
             mid = m.get("id")
-            _add_anthropic(msgs, "assistant", m.get("content"), m.get("model"), merge=bool(mid and mid == last_id))
+            _add_anthropic(msgs, "assistant", m.get("content"), mm, merge=bool(mid and mid == last_id))
             last_id = mid
         else:
             last_id = None
