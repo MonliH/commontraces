@@ -131,6 +131,46 @@ def test_pictures(tmp_path):
     assert all("attachments" not in m for m in ct.from_sqlite(p, images=False)[2])
 
 
+def test_no_images_skips_media_lookups(tmp_path, monkeypatch):
+    pic = pb((1, "image/png"), (5, str(tmp_path / "antigravity-cli" / "brain" / "pic.png")))
+    src = pb((1, "image/png"), (23, pb((1, hashlib.sha256(PNG).hexdigest()))), (25, str(tmp_path / "src.png")))
+    p = conversation(tmp_path, [
+        user("look", pic, pb((1, "application/pdf"))),
+        step(15, pb((20, pb((1, "here"), (20, pb((1, "image/jpeg"), (2, JPG))))))),
+        step(101, pb((114, pb((4, pb((4, "note"))), (6, pic))))),
+        result("c1", "read", src),
+    ])
+
+    def unexpected(*args):
+        raise AssertionError("pictures are off: no media path, file or cache lookup expected")
+
+    monkeypatch.setattr(ct, "_agy_path", unexpected)
+    monkeypatch.setattr(ct, "open", unexpected, raising=False)
+    monkeypatch.setattr(ct.glob, "glob", unexpected)
+    msgs = ct.from_sqlite(p, images=False)[2]
+    mark = "[image left out: pictures are turned off]"
+    assert [m["content"] for m in msgs] == [
+        f"look\n{mark}\n[file left out: application/pdf]", f"here\n{mark}", f"note\n{mark}", f"read\n{mark}"]
+    assert not ct.attachments(msgs)
+
+
+def test_no_images_batch_summary_does_not_hide_pictures_later(tmp_path, monkeypatch):
+    pic = tmp_path / "antigravity-cli" / "pic.png"
+    p = conversation(tmp_path, [user("look", pb((1, "image/png"), (5, str(pic))))])
+    pic.write_bytes(PNG)
+    cache = {}
+
+    def no_picture(path, *args, **kw):
+        assert path != str(pic)
+        return open(path, *args, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ct, "KEEP_IMAGES", False)
+        patch.setattr(ct, "open", no_picture, raising=False)
+        assert ct.session_info(p, cache=cache)["images"] == 0
+    assert ct.session_info(p, cache=cache)["images"] == 1
+
+
 def test_errors_and_notes(tmp_path):
     p = conversation(tmp_path, [
         user("read both files"),

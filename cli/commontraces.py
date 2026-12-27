@@ -1382,6 +1382,7 @@ def gitleaks_left(text: str) -> list[dict] | None:
 # says where each one stood: "[image 3]", numbered through the trace. Anything that
 # reads only the text still reads a whole trace.
 IMG = "\ue000"  # stands where a picture was, until finish() gives it its number
+PICTURES_OFF = "pictures are turned off"
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
 MAX_IMAGES = 20  # pictures in one trace: what a person can look through, and what one check can read
 MAX_IMAGE = 5 * 2 ** 20  # one picture, in bytes
@@ -1487,7 +1488,7 @@ def finish(msgs: list[dict], images: bool = True) -> list[dict]:
             s[1] = str(a["left_out"])[:80]
             continue
         if not images:
-            s[1] = "pictures are turned off"
+            s[1] = PICTURES_OFF
             continue
         if kept >= MAX_IMAGES and (kind.startswith("image/") or "/" not in kind):
             s[1] = f"a trace carries {MAX_IMAGES}"
@@ -2844,7 +2845,7 @@ def antigravity_folder(path: str) -> str | None:
     return _agy_path(_agy_str(meta, 7) or _agy_str(meta, 1, 1)) or None
 
 
-def _agy_media(buf, root: str, att: list) -> str:
+def _agy_media(buf, root: str, att: list | None) -> str:
     """What stands in the text for one piece of media. A picture's bytes go to att. They are
     in the conversation, or in the copy agy keeps beside it under brain/<id>/, or failing
     that in a file that still has the sha256 the conversation recorded. No other file is
@@ -2853,6 +2854,8 @@ def _agy_media(buf, root: str, att: list) -> str:
     kind = _agy_str(m, 1)
     if kind and not kind.startswith("image/"):
         return f"[file left out: {kind}]"
+    if att is None:  # --no-images: don't look for a copy on disk or encode the bytes in the step
+        return f"[image left out: {PICTURES_OFF}]"
     raw = _agy_get(m, 2)
     raw = raw[:MAX_IMAGE + 1] if isinstance(raw, bytes) else b""
     sha = _agy_str(m, 23, 1).lower()
@@ -2880,7 +2883,7 @@ def _agy_media(buf, root: str, att: list) -> str:
     return IMG
 
 
-def from_antigravity(path: str, sid: str = ""):
+def from_antigravity(path: str, sid: str = "", images: bool = True):
     db = _open_db(path)
     try:
         meta, tables = _agy_meta(db), _tables(db)
@@ -2901,7 +2904,7 @@ def from_antigravity(path: str, sid: str = ""):
     parent = _agy_str(meta, 5)
     msgs = []
     for typ, status, payload in rows:
-        step, att = _agy(payload), []
+        step, att = _agy(payload), [] if images else None
         md = _agy(_agy_get(step, 5))
         if typ == 14:
             u = _agy(_agy_get(step, 19))
@@ -2986,7 +2989,10 @@ def from_sqlite(ref: str, images: bool = True):
         if len(found) != 1:
             raise ValueError(f"{path} holds {len(found)} sessions; run `commontraces list` and pick one by number")
         sid = next(iter(found))
-    msgs, model = conv(path, sid)
+    if harness == "antigravity":  # this reader can open pictures outside the database
+        msgs, model = conv(path, sid, images=images)
+    else:
+        msgs, model = conv(path, sid)
     return harness, model, finish(msgs, images), found.get(sid, "")
 
 
@@ -3167,19 +3173,21 @@ def short_dir(folder: str | None) -> str:
     return "~" + folder[len(HOME):] if folder == HOME or folder.startswith((HOME + "/", HOME + os.sep)) else folder
 
 
-def _summary_text(path: str) -> tuple[str, str, int, int]:
-    """(converted text, first user message, message count, pictures). The first message
+def _summary_text(path: str) -> tuple[str, str, int, int | None]:
+    """(converted text, first user message, message count, pictures or None if not counted). The first message
     is what lists show, to people and to agents, so keys and emails in it are replaced
     as they would be on upload."""
     if _is_sqlite(path):
-        harness, model, msgs, _t = from_sqlite(path)
+        harness, model, msgs, _t = from_sqlite(path, images=KEEP_IMAGES)
+        pics = len(attachments(msgs)) if KEEP_IMAGES else None
     else:
         with open(path, encoding="utf-8", errors="replace") as f:
             harness, model, msgs = detect_and_convert(f.read())
+        pics = len(attachments(msgs))
     first = next((m.get("content") for m in msgs if m.get("role") == "user"
                   and isinstance(m.get("content"), str) and m["content"].strip()), "") or ""
     first = Redactor().apply_rules(re.sub(r"\s+", " ", first).strip()[:400])
-    return to_sts(harness, model, without_pictures(msgs)), first[:100], len(msgs), len(attachments(msgs))
+    return to_sts(harness, model, without_pictures(msgs)), first[:100], len(msgs), pics
 
 
 def session_info(path: str, read: bool = True, cache: dict | None = None) -> dict:
@@ -3197,7 +3205,9 @@ def session_info(path: str, read: bool = True, cache: dict | None = None) -> dic
     if read:
         try:
             text, first, n, pics = _summary_text(path)
-            info.update(first=first, messages=n, cleaned_bytes=len(text), images=pics)
+            if pics is None:  # don't save a --no-images batch's zero count for a later `list`
+                cache = None
+            info.update(first=first, messages=n, cleaned_bytes=len(text), images=pics or 0)
             info["turns"] = _turns(text)  # for the reminder
         except (ValueError, OSError, sqlite3.Error, KeyError, TypeError) as e:
             info.update(first="", messages=0, unreadable=f"couldn't read it: {e}")
