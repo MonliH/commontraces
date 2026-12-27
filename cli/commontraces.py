@@ -1638,6 +1638,133 @@ def pictures_out(text: str, cleaned: str) -> tuple[str, str | None]:
     return "\n".join(lines), folder
 
 
+# A tool can base64-encode a binary prefix along with the picture. Only the
+# six-bit groups entirely inside the signature are stable at all three offsets.
+def _image_prefixes():
+    for n in range(3):
+        skip = (8 * n + 5) // 6
+        for sig in (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a", b"RIFF"):
+            encoded = base64.b64encode(bytes(n) + sig).decode()
+            yield n, skip, encoded[skip:8 * (n + len(sig)) // 6]
+
+
+_IMAGE_STARTS = tuple(_image_prefixes())
+_IMAGE_SPACE = str.maketrans("-_", "+/", " \t\r\n\f\v")
+
+
+def _bare_picture(text: str) -> bool:
+    """Look anywhere in a field. Decode only a fixed-size header, not the payload."""
+    if len(text) < 24:
+        return False
+    flat = text.translate(_IMAGE_SPACE)
+    # Also reject an uninterrupted PNG header with a damaged first chunk.
+    png_run = "iVBORw0KGg" in text and re.search(r"iVBORw0KGg[o-r][\w+/-]{13}", text, re.ASCII)
+    tries = 0
+    for offset, skip, prefix in _IMAGE_STARTS:
+        at = flat.find(prefix, skip)
+        while at >= 0:
+            tries += 1
+            if tries > 4096:  # too many lookalikes to decide safely
+                return True
+            start = at - skip
+            part = flat[start:start + 24]
+            if len(part) < 24:
+                break
+            at = flat.find(prefix, at + 1)
+            try:
+                head = base64.b64decode(part, validate=True)[offset:]
+            except ValueError:
+                continue
+            kind = image_kind(head)
+            # Joining whitespace can turn a short example and the prose after
+            # it into valid base64. Check the first chunk, marker or descriptor.
+            if kind == "image/png":
+                if head[8:16] == b"\0\0\0\rIHDR" or png_run:
+                    return True
+            elif kind == "image/jpeg":
+                if 0xc0 <= head[3] <= 0xfe and head[3] not in (0xd8, 0xd9):
+                    return True
+            elif kind == "image/gif":
+                if head[10] & 128 or head[13:14] in (b"!", b",", b";"):
+                    return True
+            elif kind == "image/webp":
+                return True
+    return False
+
+
+def _unique_fields(pairs):
+    d = dict(pairs)
+    if len(d) != len(pairs):  # a second message could hide the first one's pictures
+        raise ValueError
+    return d
+
+
+def _unexpected_picture(o, depth=0):
+    if isinstance(o, dict):
+        # Reject unknown file blocks in the trace rather than guessing how to edit them.
+        if not depth and ("attachments" in o or _blob_of(o) is not None
+                          or ("data" in o and str(o.get("type")).lower().startswith("image"))):
+            return True
+        return any(_unexpected_picture(k, depth) or _unexpected_picture(v, depth) for k, v in o.items())
+    if isinstance(o, list):
+        return (any(_unexpected_picture(v, depth) for v in o)
+                or (len(o) > 1 and all(isinstance(v, str) for v in o)
+                    and _unexpected_picture("".join(o), depth)))
+    if not isinstance(o, str):
+        return False
+    # Some logs quote a JSON fragment inside otherwise ordinary text.
+    view = re.sub(r"\\[nrtf]", "", o.replace(r"\/", "/")) if "\\" in o else o
+    if "\\u00" in view:
+        view = re.sub(r"\\u00([0-9a-fA-F]{2})", lambda m: chr(int(m[1], 16)), view)
+    if "data:image/" in view.lower() or _bare_picture(view):
+        return True
+    # Tool arguments and results can themselves be escaped JSON, including
+    # lists of chunks. Only inspect decoded values; never reserialize them.
+    if o.lstrip().startswith(("{", "[", '"')) and ("\\" in o or "[" in o):
+        try:
+            inner = json.loads(o, object_pairs_hook=_unique_fields)
+        except json.JSONDecodeError:  # ordinary prose, not a JSON document
+            return False
+        return depth >= 4 or _unexpected_picture(inner, depth + 1)
+    return False
+
+
+def pictures_off(text: str) -> str:
+    """Leave out both files and inline pictures without rebuilding an edited trace."""
+    if len(text) > MAX_UPLOAD or len(text.encode()) > MAX_UPLOAD:
+        raise SystemExit("File too large to check for pictures.")
+
+    lines, n = text.split("\n"), 0
+    note = "[image left out: pictures are turned off]"
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line, object_pairs_hook=_unique_fields)
+            if not isinstance(row, dict) or row.get("type") not in ("session", "message"):
+                raise ValueError
+            if row["type"] == "message":
+                m = row.get("message")
+                if not isinstance(m, dict) or not isinstance(m.get("content", ""), str):
+                    raise ValueError
+                if "attachments" in m:
+                    att = m.pop("attachments")
+                    if not isinstance(att, list) or any(
+                            not isinstance(a, dict) or not isinstance(a.get("type"), str) or a["type"] not in IMAGE_TYPES for a in att):
+                        raise ValueError
+                    if "content" in m:
+                        for j in range(n + 1, n + len(att) + 1):
+                            m["content"] = m["content"].replace(f"[image {j}]", note, 1)
+                    n += len(att)
+                    if att:  # an empty list is already picture-free; preserve the line verbatim
+                        lines[i] = json.dumps(row, ensure_ascii=False) + ("\r" if line.endswith("\r") else "")
+            if _unexpected_picture(row):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise SystemExit(f"Can't safely leave pictures out of line {i + 1} of the cleaned file.") from None
+    return "\n".join(lines)
+
+
 def pictures_in(text: str, cleaned: str) -> str:
     """The reverse, for upload: put the pictures' bytes back from their files. A picture
     whose file is gone is left out, and the rest are numbered again."""
@@ -3487,6 +3614,14 @@ def upload_draft(site: str, token: str, content: str, title: str, notes: str = "
 
     When the site or the bucket can't be reached, or fails (a 5xx), the upload is tried twice
     more from the start. What the site refuses isn't tried again: it would refuse it again."""
+    if not KEEP_IMAGES:  # before either upload path, for originals and edited copies alike
+        content = pictures_off(content)
+        try:
+            if any(len(s) > MAX_UPLOAD or len(s.encode()) > MAX_UPLOAD or _unexpected_picture(s)
+                   for s in (title, notes)):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise SystemExit("Can't safely leave pictures out of the title or notes.") from None
     meta = {"title": title, "notes": notes, "outcome": outcome, "kind": "trace"}
     if auto:
         meta["auto"] = True
@@ -3705,10 +3840,10 @@ def prepare(target: str, use_model: bool | None = None, include_sub: bool = Fals
     cache = load_cache()
     made = cache.setdefault("cleaned", {})  # cleaned file -> the session and folder it came from
     if path.endswith(".cleaned.jsonl") and os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", newline=None if KEEP_IMAGES else "") as f:
             text = f.read()
-        image_dir = picture_folder(path) if os.path.isdir(picture_folder(path)) else None
-        text = pictures_in(text, path)  # the pictures are files beside it; one you deleted stays out
+        image_dir = picture_folder(path) if KEEP_IMAGES and os.path.isdir(picture_folder(path)) else None
+        text = pictures_in(text, path) if KEEP_IMAGES else pictures_off(text)
         dest, by, harness, redacted = path, {}, "cleaned file", []
         model, on_disk, gl = None, None, None  # it was cleaned when it was made; what you changed since is kept
         try:  # which model that was is in the file beside it
@@ -5891,8 +6026,9 @@ def main(argv=None):
             return 0
     site = site_of(a.site)
     as_json = getattr(a, "json", False)
+    global KEEP_IMAGES
+    keep = KEEP_IMAGES
     if getattr(a, "no_images", False):
-        global KEEP_IMAGES
         KEEP_IMAGES = False
     try:
         code = run(a, site)
@@ -5914,6 +6050,8 @@ def main(argv=None):
         raise
     except KeyboardInterrupt:
         return 130
+    finally:
+        KEEP_IMAGES = keep
 
 
 def want_model(a) -> bool | None:
