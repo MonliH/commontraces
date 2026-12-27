@@ -14,6 +14,7 @@
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <p><label><input type="checkbox" name="ack" value="yes" required> I've read it, there's nothing private left in it, and it's mine to share. Publish it into the public domain (CC0).</label></p>
     <p><label><input type="checkbox" name="anonymous" value="yes"{% if it.anonymous %} checked{% endif %}> Publish it anonymously. We won't keep it under your account, so it won't be in your list and you won't be able to delete it.</label></p>
+    {% if me and me.profile_traces %}<p class="dim">Your public profile lists your traces, so this one will be there too unless you publish it anonymously.</p>{% endif %}
     <button>Publish</button>
   </form>
   <form method="post" action="/item/{{ ref(it) }}/delete"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="link">delete draft</button></form>

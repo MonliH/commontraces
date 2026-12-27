@@ -131,6 +131,18 @@ def test_the_model_goes_in_before_a_first_upload_and_a_python_without_pip_says_w
     assert not ran and capsys.readouterr().out == ""
 
 
+def test_going_without_the_model_is_remembered(monkeypatch, capsys):
+    """`install.sh --no-model` runs `model skip`, and then the first upload doesn't install it either."""
+    monkeypatch.setattr(ct, "model_ready", lambda: False)
+    monkeypatch.setattr(ct.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(ct, "model_install", lambda say=print: (_ for _ in ()).throw(AssertionError("installed")))
+    ct.save_config({"site": "https://ct.example"})
+    assert ct.main(["model", "skip"]) == 0 and ct.load_config()["site"] == "https://ct.example"
+    capsys.readouterr()
+    ct.offer_model()
+    assert capsys.readouterr().out == ""
+
+
 def test_another_model_is_a_setting(monkeypatch, capsys):
     assert ct.pii_model() == ct.DEFAULT_MODEL == "jonathanli/commontraces-redactor"
     assert ct.main(["model", "use", "someone/their-model"]) == 0 and ct.pii_model() == "someone/their-model"

@@ -7,6 +7,8 @@
 
 commontraces is a crowdsourced collection of real coding agent traces. Contributors upload their agent traces under CC0 (public domain), after which any person or organization can [download and use](https://commontraces.org/download-data) them for free.
 
+Traces in any language are welcome: English, Chinese, any other language, or a mix of them with code. More languages are better — you don't need to translate whole session into English, and titles and notes can be in the session's language too.
+
 Current closed-source AI labs see an enormous number of real sessions through their own products, and can mine them for training data. The open-source community and the open-weight labs have almost none of these real sessions. The goal of commontraces is to give everyone access to that data to accelerate open-source LLM research.
 
 **Privacy.** Our upload CLI redacts keys and personal details locally, on your device. You can also flag sessions that shouldn't be uploaded at all using your own coding agent. You don't need an email to start contributing, and you can publish anonymously, in which case we don't store who the author was at all.
@@ -98,7 +100,7 @@ Cleaning has three passes, and all of them run on your computer.
 
 **gitleaks.** [gitleaks](https://github.com/gitleaks/gitleaks) is an open-source secret scanner (MIT). The cli runs it unmodified, with its default rules and no custom config, over what the pattern rules left, and replaces what it flags. If it flags something the cli can't replace safely (under 6 characters, or not found word for word), the upload stops and names the lines. The cli downloads one fixed release (8.30.1, 8 MB) the first time it cleans a session and checks the download against a SHA-256 that ships with the cli. gitleaks runs locally on piped text and makes no network requests. The site runs the same release on every upload and refuses any upload it flags. Set `COMMONTRACES_GITLEAKS=off` to skip this pass; the cli says so when it didn't run.
 
-**The privacy model.** We trained [jonathanli/commontraces-redactor](https://huggingface.co/jonathanli/commontraces-redactor) for coding-agent traces. It reads the session after the rules and replaces personal details it's sure of, such as names and addresses. The installer sets it up by default (set `COMMONTRACES_NO_MODEL=1` to skip). If you installed with `uv tool install` or `pip`, the cli installs it before your first upload. It takes about 300 MB of disk, and you can run `commontraces model install` at any time. It runs on a CPU. A 1 MB session took about 14 seconds on 4 cores of our test machine. The cli fetches one fixed version of the model, so a change to its repository doesn't change what runs on your machine. Without the model you get the rules alone, and the cli says so. `commontraces model use <hugging face repo or folder>` swaps in another token-classification model, saved for torch or as ONNX.
+**The privacy model.** We trained [jonathanli/commontraces-redactor](https://huggingface.co/jonathanli/commontraces-redactor) for coding-agent traces. It reads the session after the rules and replaces personal details it's sure of, such as names and addresses. The installer sets it up by default (to skip it, use `curl -fsSL https://commontraces.org/install.sh | sh -s -- --no-model`, or on Windows `& ([scriptblock]::Create((irm https://commontraces.org/install.ps1))) -NoModel`). If you installed with `uv tool install` or `pip`, the cli installs it before your first upload. It takes about 300 MB of disk, and you can run `commontraces model install` at any time. It runs on a CPU. A 1 MB session took about 14 seconds on 4 cores of our test machine. The cli fetches one fixed version of the model, so a change to its repository doesn't change what runs on your machine. Without the model you get the rules alone, and the cli says so. `commontraces model use <hugging face repo or folder>` swaps in another token-classification model, saved for torch or as ONNX.
 
 **What it writes.** `commontraces prep 3` leaves these side by side:
 
@@ -157,11 +159,11 @@ The site pauses automatic uploads when 20 drafts are waiting, or when you haven'
 
 ## Anonymous traces
 
-A trace is never shown with your username. Your account still records which traces are yours, so that you can find them and delete them.
+A trace is never shown with your username, unless you choose to list your traces on your public profile. Your account still records which traces are yours, so that you can find them and delete them.
 
 To leave no link to your account, publish anonymously: tick the box on the draft's page, or pass `--anonymous` to `commontraces upload` or `commontraces publish`. A draft still belongs to your account, because only you may read it. When the trace goes public, the site removes your account from it. After that it isn't in your list, and you can't delete it. Only an admin can.
 
-Your page counts what you've shared, for you alone: the number of traces, and the turns and tokens in the ones under your account. An anonymous trace adds one to the number of traces and nothing else. If its turns and tokens were added too, the totals could be matched against the public traces to work out which one was yours.
+Your page counts what you've shared: the number of traces, and the turns and tokens in the ones under your account. Only you see it, unless you make your profile public there. A public profile, at `/user/<name>`, shows your username and the traces, turns and tokens under your account, without counting anonymous ones. You can also have it list your traces. Your name still isn't on the traces themselves or in the data. On your own page, an anonymous trace adds one to the number of traces and nothing else. If its turns and tokens were added too, the totals could be matched against the public traces to work out which one was yours.
 
 ## Supported agents
 

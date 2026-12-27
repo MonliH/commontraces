@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% macro n(x, one) %}{{ "{:,}".format(x) }} {{ one }}{{ "" if x == 1 else "s" }}{% endmacro %}
+{% block title %}{{ u.name }} | {{ site }}{% endblock %}
+{% block description %}{{ u.name }} on {{ site }}: {{ n(stats.traces, "trace") }}, {{ n(stats.turns, "user turn") }}, {{ n(stats.model_turns, "model turn") }}, about {{ tokens_about }} tokens.{% endblock %}
+{% block robots %}<meta name="robots" content="noindex">{% endblock %}
+{% block main %}
+<h1>{{ u.name }}</h1>
+<p class="dim">Joined {{ ago(u.created) }}{% if me and me.id == u.id %} | This is what everyone sees. <a href="/account#profile">Change it</a>{% endif %}</p>
+<dl class="stats">
+  <div><dt>Traces</dt><dd>{{ "{:,}".format(stats.traces) }}</dd></div>
+  <div><dt>User turns</dt><dd>{{ "{:,}".format(stats.turns) }}</dd></div>
+  <div><dt>Model turns</dt><dd>{{ "{:,}".format(stats.model_turns) }}</dd></div>
+  <div><dt>Estimated Tokens</dt><dd>{{ "{:,}".format(stats.tokens) }}</dd></div>
+</dl>
+{% if u.profile_traces %}
+<h2>Traces</h2>
+{% if items %}<ol class="items" start="{{ start + 1 }}">
+{% for it in items %}
+<li>
+  <a href="/item/{{ ref(it) }}">{{ it.title }}</a>
+  <span class="dim">{{ it.harness or 'trace' }}{% if it.model %} · {{ it.model }}{% endif %} · {{ it.n_msgs }} steps</span>
+  <div class="meta">{{ ago(it.published) }} | <a href="/item/{{ ref(it) }}#comments">{{ it.n_comments }} feedback</a></div>
+</li>
+{% endfor %}
+</ol>{% else %}<p class="dim">Nothing here yet.</p>{% endif %}
+{% if more %}<p><a href="?p={{ page + 1 }}">More</a></p>{% endif %}
+{% endif %}
+{% endblock %}

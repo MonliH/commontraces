@@ -298,7 +298,7 @@ def test_a_batch_stops_at_the_sites_limit(tmp_path, monkeypatch):
         if title == "write the docs":
             raise ct.SiteError(409, "you've already uploaded this one: http://site/item/7")
         if title == "bump the version":
-            raise ct.SiteError(429, "slow down a little: 60 uploads an hour")
+            raise ct.SiteError(429, "slow down a little: 500 uploads an hour")
         sent.append((title, anonymous))
         return {"id": len(sent), "review_url": f"{site}/item/{len(sent)}"}
     monkeypatch.setattr(ct, "upload_draft", fake)

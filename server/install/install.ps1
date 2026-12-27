@@ -5,7 +5,10 @@
 # 3.9+ and installs one file, commontraces.py, plus a `commontraces` command.
 # With neither, it installs uv first (https://docs.astral.sh/uv).
 # Then it installs the privacy model (about 300 MB) and offers to log you in.
-# $env:COMMONTRACES_NO_MODEL = 1 and $env:COMMONTRACES_NO_LOGIN = 1 skip those.
+# To leave the model out:
+#   & ([scriptblock]::Create((irm __SITE__/install.ps1))) -NoModel
+# $env:COMMONTRACES_NO_MODEL = 1 and $env:COMMONTRACES_NO_LOGIN = 1 skip those too.
+param([switch]$NoModel)
 $ErrorActionPreference = 'Stop'
 $Site = if ($env:COMMONTRACES_SITE) { $env:COMMONTRACES_SITE } else { '__SITE__' }
 $Wheel = '__WHEEL__'
@@ -72,8 +75,13 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # The privacy model reads sessions on this machine. Without it, only the pattern rules run.
-if (-not $env:COMMONTRACES_NO_MODEL) {
+if ($NoModel -or $env:COMMONTRACES_NO_MODEL) {
+    commontraces model skip *> $null  # or the cli would put it in before the first upload
+    Write-Host "Skipped the privacy model. Only the pattern rules will run, and they miss names and addresses."
+    Write-Host "To add it later: commontraces model install"
+} else {
     Write-Host "Installing the privacy model (about 300 MB, runs on your machine)..."
+    Write-Host "To skip the download, rerun with -NoModel: & ([scriptblock]::Create((irm $Site/install.ps1))) -NoModel"
     $Out = commontraces model install 2>&1
     if ($LASTEXITCODE -ne 0) {
         $Out | ForEach-Object { Write-Host "$_" }

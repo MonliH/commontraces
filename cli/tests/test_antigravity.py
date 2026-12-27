@@ -146,6 +146,7 @@ def test_errors_and_notes(tmp_path):
     msgs = ct.from_sqlite(p)[2]
     assert [(m["role"], m["content"]) for m in msgs] == [
         ("user", "read both files"), ("assistant", ""), ("tool", "file does not exist"), ("tool", "[canceled]"),
+        ("user", ct.SUMMARY["compaction"] + "\n\n<summary>\nEarlier, the user asked to read two files.\n</summary>"),
         ("system", 'Background echo finished:\nTask id "c1/task-4" finished with result:\nKIWI-2'), ("assistant", "Neither could be read.")]
     assert [m.get("toolCallId") for m in msgs[2:4]] == ["c1", "c2"]
 
@@ -181,3 +182,13 @@ def test_model_of_a_turn_still_running(tmp_path):
     db.close()
     harness, model, msgs, _ = ct.from_sqlite(p)
     assert model == "gemini-x" and msgs == [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "Hello."}]
+
+
+def test_a_compaction_is_kept_where_it_happened(tmp_path):
+    path = conversation(tmp_path, [user("read both files"), reply("read"),
+                                   step(23, pb((30, pb((5, "<summary>\nThey asked for two files.\n</summary>"), (10, "Reading files"))))),
+                                   step(23, pb((30, pb((10, "No text in this one"))))), reply("done")])
+    msgs = ct.from_antigravity(path)[0]
+    assert [m["role"] for m in msgs] == ["user", "assistant", "user", "assistant"]
+    assert msgs[2]["content"] == ("The conversation history before this point was compacted into the following summary:\n\n"
+                                  "<summary>\nThey asked for two files.\n</summary>")

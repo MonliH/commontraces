@@ -62,7 +62,8 @@ ORIGIN_SECRET = os.environ.get("CP_ORIGIN_SECRET", "")
 MAX_BYTES = ct.MAX_UPLOAD  # a whole trace, pictures included: the same number the cli checks before it uploads
 TOO_BIG = "a trace is capped at 25 MB with its pictures, and 10 MB without them"
 ARTIFACT_BYTES = 2 ** 20  # a diff or some notes; nothing that isn't a session needs more
-DAILY_BYTES = 200 * 2 ** 20  # what one account may upload in a day, drafts included
+UPLOADS_AN_HOUR = 500  # for one account
+WAITING_BYTES = 200 * 2 ** 20  # how much one account may have waiting in drafts; what it publishes has no limit
 DRAFT_TTL = ct.DRAFT_DAYS * 86400  # a draft nobody publishes is deleted after this
 AUTO_WAITING = 20  # drafts waiting for their owner: at this many, a machine that uploads by itself is told to stop
 AUTO_IDLE = 14 * 86400  # and it's told to stop when its drafts have gone this long without their owner opening one
@@ -81,6 +82,10 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
 
 @app.middleware("http")
 async def only_through_proxy(request: Request, call_next):
+    if request.url.path == "/healthz":
+        # The host asks this before it sends visitors to a new copy of the site, and it asks
+        # the copy itself, not through the proxy. It says nothing but that the site is up.
+        return PlainTextResponse("ok")
     sent = request.headers.get("x-origin-auth", "").encode("latin-1", "replace")
     if ORIGIN_SECRET and not hmac.compare_digest(sent, ORIGIN_SECRET.encode()):
         return PlainTextResponse("not found", status_code=404)
@@ -128,6 +133,7 @@ store = storage.from_env(str(DATA / "blobs"))
 # helpers
 # ---------------------------------------------------------------------------
 _hits: dict[str, list[float]] = defaultdict(list)
+_hits_lock = threading.Lock()
 
 
 def client_ip(request: Request) -> str:
@@ -142,12 +148,13 @@ def client_ip(request: Request) -> str:
 def limited(key: str, n: int, window: float) -> bool:
     """In-memory rate limit. True means over the limit."""
     now = time.time()
-    q = [t for t in _hits[key] if now - t < window]
-    _hits[key] = q
-    if len(q) >= n:
-        return True
-    q.append(now)
-    return False
+    with _hits_lock:  # requests run in threads, and two at once would each count only their own
+        q = [t for t in _hits[key] if now - t < window]
+        _hits[key] = q
+        if len(q) >= n:
+            return True
+        q.append(now)
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -413,22 +420,36 @@ def measure(content: str, msgs: list) -> tuple[int, int]:
     return sum(1 for m in msgs if m.get("role") == "user"), max(words, 0) // 4
 
 
+def model_turns(msgs: list) -> int:
+    """How many times the model answered in a trace: its messages, whether they say something or call a tool."""
+    return sum(1 for m in msgs if m.get("role") == "assistant")
+
+
 def backfill(c, limit: int = 200) -> int:
-    """Traces saved before turns, tokens and prompts were kept get them now, a few at a start."""
-    rows = c.execute("""select id, blob_key, published from items where kind='trace' and n_turns is null
-        order by id desc limit ?""", (limit,)).fetchall()
+    """Traces saved before turns, tokens, prompts and the model's turns were kept get them now,
+    a batch at a time when the site starts. Says how many it filled in."""
+    rows = c.execute("""select id, blob_key, published, n_turns from items
+        where kind='trace' and (n_turns is null or n_model_turns is null) order by id desc limit ?""", (limit,)).fetchall()
+    filled = 0
     for r in rows:
-        turns, tokens, asked = 0, 0, None
+        turns, tokens, asked, model = 0, 0, None, 0
         try:
             content = storage.get_text(store, r["blob_key"])
             msgs = ct.detect_and_convert(content)[2]
             turns, tokens = measure(content, msgs)
+            model = model_turns(msgs)
             if r["published"] is None:  # prompts are kept with a draft, for its owner
                 asked = json.dumps(ct.asked(msgs), ensure_ascii=False).replace("\x00", "")
         except Exception:  # a file that's gone or unreadable: counted as nothing, and not tried again
             pass
-        c.execute("update items set n_turns=?, n_tokens=?, prompts=coalesce(prompts, ?) where id=?", (turns, tokens, asked, r["id"]))
-    return len(rows)
+        # Only while its file is the one that was read: publishing a draft moves the file, and a
+        # draft published in that moment waits for the next round instead of being counted as nothing.
+        if r["n_turns"] is None:
+            filled += c.execute("""update items set n_turns=?, n_tokens=?, n_model_turns=?, prompts=coalesce(prompts, ?)
+                where id=? and blob_key=?""", (turns, tokens, model, asked, r["id"], r["blob_key"])).rowcount
+        else:  # it has the rest already
+            filled += c.execute("update items set n_model_turns=? where id=? and blob_key=?", (model, r["id"], r["blob_key"])).rowcount
+    return filled
 
 
 def ref(it) -> str:
@@ -462,7 +483,8 @@ def api_id(request: Request, it):
 
 
 def item_row_sql(where: str) -> str:
-    # No author here: a trace is never shown with a name. Its owner sees "yours".
+    # No author here: a trace is never shown with a name. Its owner sees "yours". A profile lists the ones
+    # under it if its owner chose that, and it's the only page that does.
     return f"""select i.id, i.pid, i.title, i.kind, i.harness, i.model, i.outcome, i.n_msgs, i.published, i.created,
       i.dead, i.user_id, i.flags, (select count(*) from comments c where c.item_id=i.id and c.dead=0) as n_comments
       from items i where {where}"""
@@ -647,6 +669,55 @@ def dump():
     return RedirectResponse("/download-data", 301)
 
 
+METRICS_TTL = 60  # seconds one count is reused for, however many people have the page open
+METRICS = ("turns", "model_turns", "tokens", "traces", "users")  # turns are the person's; model_turns the model's
+_metrics: dict = {"at": 0.0, "data": None}
+
+
+def metrics_data() -> dict:
+    """What came in during each hour since the first account was made: the traces that are
+    public now, by the hour each was published, with their turns and tokens, and
+    accounts by the hour each was made. The page adds the hours up. A trace that's deleted
+    or hidden later leaves the hour it came in, so these are counts of what's here now."""
+    now = time.time()
+    if _metrics["data"] is None or not 0 <= now - _metrics["at"] < METRICS_TTL:
+        # Postgres rounds a cast to integer, so it's told to round down; SQLite's cast already does
+        hour = "floor({}/3600)" if db.pg else "cast({}/3600 as integer)"
+        with db() as c:
+            traces = c.execute(f"""select {hour.format('published')} as h, count(*) as n, coalesce(sum(n_turns),0) as turns,
+                coalesce(sum(n_model_turns),0) as model_turns, coalesce(sum(n_tokens),0) as tokens
+                from items where published is not null and dead=0 group by 1""").fetchall()
+            users = c.execute(f"select {hour.format('created')} as h, count(*) as n from users group by 1").fetchall()
+        hours = [int(r["h"]) for r in traces + users]
+        first, last = min(hours + [int(now // 3600)]), max(hours + [int(now // 3600)])
+        d = {k: [0] * (last - first + 1) for k in METRICS}
+        for r in traces:
+            i = int(r["h"]) - first
+            d["traces"][i], d["turns"][i], d["model_turns"][i] = int(r["n"]), int(r["turns"]), int(r["model_turns"])
+            d["tokens"][i] = int(r["tokens"])
+        for r in users:
+            d["users"][int(r["h"]) - first] = int(r["n"])
+        _metrics.update(at=now, data={"start": first * 3600, "now": int(now), **d})
+    return _metrics["data"]
+
+
+@app.get("/progress", response_class=HTMLResponse)
+def progress_page(request: Request):
+    d = metrics_data()
+    with db() as c:
+        return render(request, "progress.html", c, data=d, totals={k: sum(d[k]) for k in METRICS})
+
+
+@app.get("/metrics")
+def old_metrics_page():
+    return RedirectResponse("/progress", 301)  # what the page was called before
+
+
+@app.get("/metrics.json")
+def metrics_json():
+    return JSONResponse(metrics_data(), headers={"Cache-Control": "no-store"})
+
+
 def write_export() -> int:
     """Write the index to the store, gzipped. It replaces the last one, so deleted and
     hidden traces drop out."""
@@ -678,14 +749,19 @@ def _housekeeping():
         store.delete("exports/all.jsonl.gz")
     except Exception:
         pass
-    try:
-        with db() as c:
-            n = backfill(c)
-        if n:
-            print(f"counted turns and tokens for {n} earlier traces", file=sys.stderr, flush=True)
-    except Exception as e:
-        print(f"counting earlier traces failed: {e!r}", file=sys.stderr, flush=True)
     while True:
+        try:  # every round and not only the first: a release still running beside this one saves traces without the newest counts
+            n = 0
+            while True:  # a few in each transaction, so a publish never waits long for a row held here
+                with db() as c:
+                    more = backfill(c, 25)
+                n += more
+                if not more:
+                    break
+            if n:
+                print(f"counted turns and tokens for {n} earlier traces", file=sys.stderr, flush=True)
+        except Exception as e:
+            print(f"counting earlier traces failed: {e!r}", file=sys.stderr, flush=True)
         SOURCE_OK = SOURCE_OK or source_is_public()
         PYPI_OK = PYPI_OK or (SITE_NAME == "commontraces" and on_pypi())
         try:
@@ -718,15 +794,57 @@ def _housekeeping():
             time.sleep(300)  # several takedowns in a row make one export
 
 
+PROFILE_PAGE = 30  # traces on a page of a profile that lists them
+
+
 @app.get("/user/{name}", response_class=HTMLResponse)
-def user(request: Request, name: str):
+def user(request: Request, name: str, p: int = 1):
+    """Someone's profile, if they made it public, with a list of their traces if they turned that
+    on too. Its owner sees there what everyone sees, and has the rest at /account. A private one
+    says who it is and nothing about what they've shared. This page is the only place that says
+    whose a trace is: the trace's own page, the lists and the download never do."""
     with db() as c:
         u = c.execute("select * from users where name=?", (name,)).fetchone()
         if not u:
             raise HTTPException(404)
+        if u["profile_public"]:
+            s = profile_stats(c, u["id"])
+            p, rows = min(max(p, 1), 10_000), []
+            if u["profile_traces"]:
+                rows = c.execute(item_row_sql("i.user_id=? and i.kind='trace' and i.published is not null and i.dead=0") +
+                                 " order by i.published desc, i.id desc limit ? offset ?",
+                                 (u["id"], PROFILE_PAGE + 1, (p - 1) * PROFILE_PAGE)).fetchall()
+            return render(request, "profile.html", c, u=u, stats=s, tokens_about=ct.how_big(s["tokens"]), items=rows[:PROFILE_PAGE],
+                          page=p, more=len(rows) > PROFILE_PAGE, start=(p - 1) * PROFILE_PAGE)
+        return person(request, u)
+
+
+def profile_stats(c, uid: int) -> dict:
+    """What a public profile counts: the public traces under the account. Anonymous ones aren't in
+    any of it, not even as a number: one more here, just as a trace came out, would say whose it was."""
+    t = c.execute("""select count(*) as n, coalesce(sum(n_turns),0) as turns, coalesce(sum(n_model_turns),0) as model_turns,
+        coalesce(sum(n_tokens),0) as tokens from items where user_id=? and kind='trace' and published is not null and dead=0""", (uid,)).fetchone()
+    return {"traces": int(t["n"]), "turns": int(t["turns"]), "model_turns": int(t["model_turns"]), "tokens": int(t["tokens"])}
+
+
+@app.post("/user/profile")
+def set_profile(request: Request, public: str = Form(""), traces: str = Form(""), csrf: str = Form("")):
+    """Two switches: the profile, and the list of traces on it. A profile that's made private
+    loses its list too, so making it public again later doesn't bring the list back with it."""
+    with db() as c:
+        u = require_user(request, c, csrf)
+        on = public == "yes" if public else bool(u["profile_public"])
+        listed = traces == "yes" if traces else bool(u["profile_traces"])
+        c.execute("update users set profile_public=?, profile_traces=? where id=?", (int(on), int(on and listed), u["id"]))
+        return RedirectResponse("/account#profile", 303)
+
+
+def person(request: Request, u):
+    """An account's own page, and what's left of it for anyone else."""
+    with db() as c:
         me = current_user(request, c)
         own = bool(me and me["id"] == u["id"])
-        # What someone has shared is theirs to see and nobody else's. There's no setting for it.
+        # Which traces someone has shared is theirs to see here. A public profile can list them (see user).
         items = c.execute(item_row_sql("i.user_id=? and i.dead=0").replace("i.dead, i.user_id", "i.dead, i.user_id, i.prompts, i.auto")
                           + " order by i.created desc limit 200", (u["id"],)).fetchall() if own else []
         drafts = [dict(it, asked=asked_below(it)) for it in items if it["published"] is None]
@@ -803,7 +921,7 @@ def account(request: Request):
         u = current_user(request, c)
         if not u:
             return RedirectResponse("/login?next=/account", 303)
-        return user(request, u["name"])
+        return person(request, u)
 
 
 @app.post("/user/password")
@@ -867,7 +985,7 @@ def submit_page():
 @app.get("/robots.txt")
 def robots(request: Request):
     return PlainTextResponse("User-agent: *\n" + "".join(f"Disallow: {x}\n" for x in (
-        "/api/", "/login", "/logout", "/account", "/contribute", "/submit", "/device", "/user/", "/search", "/dl/")) +
+        "/api/", "/login", "/logout", "/account", "/contribute", "/submit", "/device", "/search", "/dl/")) +
         f"Sitemap: {site_url(request)}/sitemap.xml\n")
 
 
@@ -877,7 +995,7 @@ def sitemap(request: Request):
     with db() as c:
         rows = c.execute("""select id, pid, published from items where published is not null and dead=0
             order by published desc limit 45000""").fetchall()
-    urls = [f"<url><loc>{base}{x}</loc></url>" for x in ("/", "/browse", "/faq", "/download-data", "/terms")]
+    urls = [f"<url><loc>{base}{x}</loc></url>" for x in ("/", "/browse", "/progress", "/faq", "/download-data", "/terms")]
     urls += [f"<url><loc>{base}/item/{ref(r)}</loc><lastmod>{time.strftime('%Y-%m-%d', time.gmtime(r['published']))}</lastmod></url>"
              for r in rows]
     return Response('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
@@ -1282,12 +1400,51 @@ def norm_code(code: str) -> str:
     return f"{c[:4]}-{c[4:8]}" if len(c) == 8 else ""
 
 
+async def body_of(request: Request) -> bytes:
+    """What an API call sent, read before its endpoint starts. That lets the endpoint be
+    an ordinary function, which the server runs in a thread of its own. As `async def`
+    these ran on the one thread that answers everybody, so while an upload was checked
+    (seconds) or published (a wait on the bucket) every page on the site waited too."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > MAX_BYTES + 100_000:  # before reading it all in
+        raise HTTPException(413, TOO_BIG)
+    body = await request.body()
+    if len(body) > MAX_BYTES + 100_000:
+        raise HTTPException(413, TOO_BIG)
+    return body
+
+
+# One upload is checked or published at a time, as it always was; the difference is that
+# pages are answered meanwhile. The next few wait for their turn. Past WAITING of them the
+# site says it's busy, because a thread that waits is a thread no page can use.
+WAITING = 12
+TURN_WAIT = 30.0  # seconds: the cli gives a call 60
+BUSY = "the site is busy with other uploads; try again in a minute"
+_turn, _waiting = threading.Lock(), threading.BoundedSemaphore(WAITING)
+
+
+@contextlib.contextmanager
+def in_turn():
+    if not _waiting.acquire(blocking=False):
+        raise HTTPException(429, BUSY)
+    try:
+        mine = _turn.acquire(timeout=TURN_WAIT)
+    finally:
+        _waiting.release()
+    if not mine:
+        raise HTTPException(429, BUSY)
+    try:
+        yield
+    finally:
+        _turn.release()
+
+
 @app.post("/api/device")
-async def device_start(request: Request):
+def device_start(request: Request, body: bytes = Depends(body_of)):
     if limited("device:" + client_ip(request), 30, 3600):
         raise HTTPException(429, "too many login attempts from here; wait a bit")
     try:
-        label = str((await request.json()).get("label") or "")
+        label = str(json.loads(body).get("label") or "")
     except (ValueError, json.JSONDecodeError, AttributeError):
         label = ""
     label = re.sub(r"[^\w .@:()/\-]", "", label)[:80] or "commontraces cli"
@@ -1305,9 +1462,9 @@ async def device_start(request: Request):
 
 
 @app.post("/api/device/token")
-async def device_token(request: Request):
+def device_token(request: Request, body: bytes = Depends(body_of)):
     try:
-        code = str((await request.json()).get("device_code") or "")
+        code = str(json.loads(body).get("device_code") or "")
     except (ValueError, json.JSONDecodeError, AttributeError):
         code = ""
     with db() as c:
@@ -1463,21 +1620,17 @@ UPLOAD_TYPE = "application/x-ndjson"
 
 
 def room_for(c, u, n: int):
-    """Refuse an upload that would take an account past its bytes for the day. The site
-    is free and public, so it mustn't be worth using as storage: a draft is gone in a
-    week, and this bounds how much one account can park here in the meantime."""
+    """Refuse an upload that would leave an account with too much waiting in drafts. The
+    site is free and public, so it mustn't be worth using as storage: a draft is gone in a
+    week, and this bounds how much one account can park here in the meantime. Published
+    traces don't count, however many arrive in a day."""
     if u["is_admin"]:
         return
-    used = c.execute("select coalesce(sum(bytes), 0) from items where user_id=? and created > ?",
-                     (u["id"], time.time() - 86400)).fetchone()[0]
-    if used + n > DAILY_BYTES:
-        raise HTTPException(429, f"you've uploaded {used / 2 ** 20:.0f} MB in the last day, and the limit is "
-                                 f"{DAILY_BYTES // 2 ** 20} MB. Try again tomorrow.")
     waiting = c.execute("select coalesce(sum(bytes), 0) from items where user_id=? and published is null",
                         (u["id"],)).fetchone()[0]
-    if waiting + n > DAILY_BYTES:  # a draft lasts a week, and this keeps a week of them from adding up
+    if waiting + n > WAITING_BYTES:
         raise HTTPException(429, f"you have {waiting / 2 ** 20:.0f} MB of drafts waiting, and the limit is "
-                                 f"{DAILY_BYTES // 2 ** 20} MB. Publish or delete some first.")
+                                 f"{WAITING_BYTES // 2 ** 20} MB. Publish or delete some first.")
 
 
 def auto_room(c, u, request: Request):
@@ -1485,7 +1638,7 @@ def auto_room(c, u, request: Request):
     is reading them: at 20 drafts waiting, or when such drafts have been arriving for two
     weeks and their owner hasn't opened one. Opening your page starts it again. The
     status is 423, which the cli takes to mean "stop for now", not "that one failed"."""
-    page = f"{site_url(request)}/user/{u['name']}"
+    page = f"{site_url(request)}/account"
     waiting = c.execute("select count(*) from items where user_id=? and published is null", (u["id"],)).fetchone()[0]
     if waiting >= AUTO_WAITING:
         raise HTTPException(423, f"{waiting} draft{' is' if waiting == 1 else 's are'} waiting for you at {page}, so automatic "
@@ -1496,7 +1649,7 @@ def auto_room(c, u, request: Request):
 
 
 @app.post("/api/upload")
-async def api_upload(request: Request):
+def api_upload(request: Request, body: bytes = Depends(body_of)):
     """Step one of a direct upload: hand out a short-lived URL for the bucket.
 
     The browser (or the cli) PUTs the cleaned file straight to the bucket, then calls
@@ -1508,7 +1661,7 @@ async def api_upload(request: Request):
     with db() as c:
         u = require_user(request, c)
     try:
-        d = await request.json()
+        d = json.loads(body)
         n = int(d.get("bytes") or 0)
     except (ValueError, TypeError, AttributeError, json.JSONDecodeError):
         raise HTTPException(400, "send JSON with the file's size in bytes")
@@ -1527,8 +1680,8 @@ async def api_upload(request: Request):
         if d.get("auto") is True:  # a draft nobody chose: refused here, before the file travels
             auto_room(c, u, request)
         room_for(c, u, n)
-    if limited(f"upload:{u['id']}", 60, 3600):
-        raise HTTPException(429, "slow down a little: 60 uploads an hour")
+    if limited(f"upload:{u['id']}", UPLOADS_AN_HOUR, 3600):
+        raise HTTPException(429, f"slow down a little: {UPLOADS_AN_HOUR} uploads an hour")
     key = f"incoming/{u['id']}/{secrets.token_urlsafe(18)}.jsonl"
     return {"key": key, "url": store.presign_put(key, n, UPLOAD_TYPE), "headers": {"Content-Type": UPLOAD_TYPE}}
 
@@ -1561,14 +1714,8 @@ def take_upload(u, key: str) -> str:
 
 
 @app.post("/api/draft")
-async def api_draft(request: Request):
-    declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > MAX_BYTES + 100_000:  # before reading it all in
-        raise HTTPException(413, TOO_BIG)
-    body = await request.body()
-    if len(body) > MAX_BYTES + 100_000:
-        raise HTTPException(413, TOO_BIG)
-    with db() as c:
+def api_draft(request: Request, body: bytes = Depends(body_of)):
+    with db() as c:  # what can be refused quickly is, before this upload waits for its turn
         u = require_user(request, c)
         cleanup(c)
         try:
@@ -1583,8 +1730,9 @@ async def api_draft(request: Request):
         auto = d.get("auto") is True  # the cli sent it by itself: nobody chose this session
         if auto:
             auto_room(c, u, request)
-        if not d.get("key") and limited(f"upload:{u['id']}", 60, 3600):  # sent here and not to the bucket: the same limit
-            raise HTTPException(429, "slow down a little: 60 uploads an hour")
+        if not d.get("key") and limited(f"upload:{u['id']}", UPLOADS_AN_HOUR, 3600):  # sent here and not to the bucket: the same limit
+            raise HTTPException(429, f"slow down a little: {UPLOADS_AN_HOUR} uploads an hour")
+    with in_turn(), db() as c:
         content = take_upload(u, str(d["key"])) if d.get("key") else d.get("content")
         if not isinstance(content, str) or not content.strip():
             raise HTTPException(400, "there's nothing in that upload")
@@ -1598,8 +1746,7 @@ async def api_draft(request: Request):
             request.scope["tel_why"] = "secrets (rules)"
             lines = sorted({h["line"] for h in leftover})[:10]
             raise HTTPException(422, f"this still looks like it has secrets ({', '.join(sorted({h['rule'] for h in leftover}))}) on lines {lines}. Redact them and try again.")
-        # None where gitleaks isn't installed. It runs here and not in another thread: the
-        # database connection this request holds belongs to this thread until the `with` ends.
+        # None where gitleaks isn't installed.
         found = ct.gitleaks_left(content)
         if found:
             request.scope["tel_why"] = "secrets (gitleaks)"
@@ -1612,7 +1759,7 @@ async def api_draft(request: Request):
                                     status_code=422)
             raise HTTPException(422, msg)
         harness = model = prompts = None
-        n_msgs = n_tools = n_images = n_turns = n_tokens = 0
+        n_msgs = n_tools = n_images = n_turns = n_tokens = n_model_turns = 0
         search_text = content[:100_000]
         sha = hashlib.sha256(content.encode()).hexdigest()  # what makes two uploads the same one
         if kind == "trace":
@@ -1622,7 +1769,7 @@ async def api_draft(request: Request):
                 raise HTTPException(400, f"couldn't read this as a trace: {e}. Upload it as an artifact instead.")
             n_msgs = len(msgs)
             n_tools = sum(len(m.get("toolCalls") or []) for m in msgs)
-            if n_msgs < 2 or not any(m["role"] == "assistant" for m in msgs):
+            if n_msgs < 2 or not any(ct.has_reply(m) for m in msgs):  # a reply with nothing in it isn't one
                 raise HTTPException(400, "a trace needs at least one user message and one model reply")
             junk = ct.not_a_session(ct.session_text(msgs))
             if junk:
@@ -1635,6 +1782,7 @@ async def api_draft(request: Request):
             n_images = len(pics)
             prompts = json.dumps(ct.asked(msgs), ensure_ascii=False).replace("\x00", "")
             n_turns, n_tokens = measure(content, msgs)
+            n_model_turns = model_turns(msgs)
             if len(content.encode()) - sum(len(a.get("data") or "") for a in pics) > ct.MAX_TEXT:
                 raise HTTPException(413, TOO_BIG)
             search_text = "\n".join(m.get("content") or "" for m in msgs if m["role"] in ("user", "assistant"))[:100_000]
@@ -1650,11 +1798,11 @@ async def api_draft(request: Request):
         # A draft always belongs to an account, or nobody could read it. One marked anonymous
         # loses the account when it's published (see do_publish).
         new = c.execute("""insert into items(pid, user_id, kind, title, notes, outcome, harness, model, blob_key, bytes, search_text,
-            n_msgs, n_tools, sha, created, anonymous, n_images, prompts, auto, n_turns, n_tokens)
-            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) returning id, pid""",
+            n_msgs, n_tools, sha, created, anonymous, n_images, prompts, auto, n_turns, n_tokens, n_model_turns)
+            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) returning id, pid""",
             (dblib.new_pid(), u["id"], kind, title, str(d.get("notes") or "")[:4000], outcome, harness, model, key, len(content.encode()),
              search_text.replace("\x00", ""), n_msgs, n_tools, sha, time.time(),
-             int(d.get("anonymous") is True), n_images, prompts, int(auto), n_turns, n_tokens)).fetchone()
+             int(d.get("anonymous") is True), n_images, prompts, int(auto), n_turns, n_tokens, n_model_turns)).fetchone()
         if auto and not u["auto_from"]:
             c.execute("update users set auto_from=? where id=?", (time.time(), u["id"]))
         if u["email_news"]:  # someone who just uploaded doesn't need reminding for a month
@@ -1698,18 +1846,19 @@ def leave_pictures_out(request: Request, iid: int = Depends(item_ref), csrf: str
 
 
 @app.post("/api/item/{iid}/publish")
-async def api_publish(request: Request, iid: int = Depends(item_ref)):
+def api_publish(request: Request, iid: int = Depends(item_ref), body: bytes = Depends(body_of)):
     """Publish a draft from the cli. The client must send {"confirm": "public"}. With
     "anonymous": true the trace loses its account as it goes public; left out, the
     draft is published the way it was marked when it was uploaded."""
     try:
-        d = await request.json()
+        d = json.loads(body)
     except (ValueError, json.JSONDecodeError):
         d = {}
     if not isinstance(d, dict) or d.get("confirm") != "public":
         raise HTTPException(400, 'send {"confirm": "public"} to make this draft public')
     with db() as c:
         u = require_user(request, c)
+    with in_turn(), db() as c:
         anon = do_publish(c, u, iid, d["anonymous"] if isinstance(d.get("anonymous"), bool) else None)
         it = c.execute("select id, pid from items where id=?", (iid,)).fetchone()
     note(request, "published", anonymous=anon)
@@ -1736,8 +1885,8 @@ def do_publish(c, u, iid: int, anonymous: bool | None = None) -> bool:
     tell who the owner was; an admin still can. None means the way the draft was
     marked when it was uploaded.
 
-    There's no count of how many an account may publish in a day. What an account can
-    send is bounded in bytes, when it uploads (room_for)."""
+    There's no limit on how much an account may publish in a day. What it can have
+    waiting in drafts is bounded in bytes, when it uploads (room_for)."""
     it = c.execute("select * from items where id=? and user_id=?", (iid, u["id"])).fetchone()
     if not it or it["published"]:
         raise HTTPException(404, "no draft with that id")
@@ -1781,11 +1930,11 @@ def delete(request: Request, iid: int = Depends(item_ref), csrf: str = Form(""))
     with db() as c:
         u = require_user(request, c, csrf)
         note(request, "deleted", was="draft" if do_delete(c, u, iid)["published"] is None else "published")
-        return RedirectResponse(f"/user/{u['name']}", 303)
+        return RedirectResponse("/account", 303)
 
 
 @app.post("/api/item/{iid}/delete")
-async def api_delete(request: Request, iid: int = Depends(item_ref)):
+def api_delete(request: Request, iid: int = Depends(item_ref)):
     """Delete one of your traces from the cli: a draft, or one you published under your account."""
     with db() as c:
         it = do_delete(c, require_user(request, c), iid)

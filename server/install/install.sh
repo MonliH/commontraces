@@ -6,8 +6,18 @@
 # 3.9+ and installs one file, commontraces.py, plus a `commontraces` command in
 # ~/.local/bin. With neither, it installs uv first (https://docs.astral.sh/uv).
 # Then it installs the privacy model (about 300 MB) and offers to log you in.
-# COMMONTRACES_NO_MODEL=1 and COMMONTRACES_NO_LOGIN=1 skip those.
+# To leave the model out:
+#   curl -fsSL __SITE__/install.sh | sh -s -- --no-model
+# COMMONTRACES_NO_MODEL=1 and COMMONTRACES_NO_LOGIN=1 skip those too.
 set -eu
+
+NO_MODEL="${COMMONTRACES_NO_MODEL:-}"
+for arg in "$@"; do
+  case "$arg" in
+    --no-model) NO_MODEL=1 ;;
+    *) printf '%s\n' "Unknown option: $arg. The one there is: --no-model"; exit 2 ;;
+  esac
+done
 
 SITE="${COMMONTRACES_SITE:-__SITE__}"
 WHEEL="__WHEEL__"
@@ -94,8 +104,13 @@ if ! "$CT" gitleaks install >/dev/null 2>&1; then
 fi
 
 # The privacy model reads sessions on this machine. Without it, only the pattern rules run.
-if [ -z "${COMMONTRACES_NO_MODEL:-}" ]; then
+if [ -n "$NO_MODEL" ]; then
+  "$CT" model skip >/dev/null 2>&1 || true  # or the cli would put it in before the first upload
+  say "Skipped the privacy model. Only the pattern rules will run, and they miss names and addresses."
+  say "To add it later: $RUN model install"
+else
   say "Installing the privacy model (about 300 MB, runs on your machine)..."
+  say "To skip the download, rerun with --no-model: curl -fsSL $SITE/install.sh | sh -s -- --no-model"
   if ! OUT="$("$CT" model install 2>&1)"; then
     say "$OUT"
     say "The privacy model install failed. Only the pattern rules will run, and they miss names and addresses."

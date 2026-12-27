@@ -65,7 +65,8 @@ In Cloudflare, **Turnstile → Add widget** for `commontraces.org`. Note the sit
 
 3. **Settings → Networking → Custom domain:** add `commontraces.org`. Railway shows a CNAME target; add it in Cloudflare DNS with the proxy on (orange cloud).
 4. In Cloudflare, **Rules → Transform Rules → Modify Request Header:** for `commontraces.org`, set the header `X-Origin-Auth` to your `CP_ORIGIN_SECRET`. With that, the app answers only requests that came through Cloudflare, including its own `*.up.railway.app` address, so visitors can't fake the address the rate limits use.
-5. Deploy. **Sign up straight away: the first account becomes the admin.**
+5. **Settings → Deploy → Healthcheck Path:** `/healthz`. Railway then sends visitors to a new deploy only once it answers. Without it, requests fail for a few seconds at every deploy, while the new copy starts. In the same place, set the overlap to 30 seconds and the draining time to 60. The old copy then stays up while visitors move over, and finishes the requests it has before it stops.
+6. Deploy. **Sign up straight away: the first account becomes the admin.**
 
 ## 5. The index
 

@@ -3,7 +3,7 @@
 Queries are written once with `?` placeholders. Set DATABASE_URL to a
 postgres:// URL to use Postgres; anything else is a SQLite file path.
 
-Postgres connections come from a small pool (CP_DB_POOL, default 8), however
+Postgres connections come from a small pool (CP_DB_POOL, default 7), however
 many requests are being served at once: a hosted pooler only allows so many.
 A connection the server closed while it sat idle is replaced without the
 request noticing.
@@ -53,7 +53,9 @@ class DB:
         if self.pg:
             import psycopg  # optional dependency
             self.dropped = (psycopg.OperationalError, psycopg.InterfaceError)
-            size = max(1, int(os.environ.get("CP_DB_POOL", "8") or 8))
+            # 7, because two copies of the site run side by side during a deploy, and Supabase's
+            # session pooler takes 15 connections on its smaller databases
+            size = max(1, int(os.environ.get("CP_DB_POOL", "7") or 7))
             self._idle: queue.LifoQueue = queue.LifoQueue()
             self._slots = threading.BoundedSemaphore(size)
 
@@ -191,11 +193,13 @@ MIGRATE = (("items", "pid", "text"),
            ("users", "show_stats", "integer default 0"), ("users", "show_traces", "integer default 0"),
            ("items", "cli_privacy", "text"), ("items", "anonymous", "integer default 0"),
            ("items", "n_images", "integer default 0"), ("items", "prompts", "text"), ("items", "auto", "integer default 0"),
-           ("items", "n_turns", "integer"), ("items", "n_tokens", "integer"),
+           ("items", "n_turns", "integer"), ("items", "n_tokens", "integer"), ("items", "n_model_turns", "integer"),
            ("users", "auto_from", "double precision"), ("users", "anon_traces", "integer default 0"),
            ("users", "email", "text"), ("users", "email_ok", "integer default 0"), ("users", "email_news", "integer default 0"),
            ("users", "news_at", "double precision"), ("users", "news_n", "integer default 0"),
-           ("users", "terms_version", "text"), ("users", "terms_at", "double precision"))
+           ("users", "terms_version", "text"), ("users", "terms_at", "double precision"),
+           # Off for everyone. show_stats and show_traces are from a setting that is gone, and what was chosen there doesn't count here.
+           ("users", "profile_public", "integer default 0"), ("users", "profile_traces", "integer default 0"))
 
 
 class Tx:

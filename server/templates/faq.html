@@ -7,6 +7,9 @@
 <p>{{ site|capitalize }} is a place to share your agent traces, such as your full log of a session with Claude Code, Codex or another coding agent. Open models need real data to get better, and there is a lot of it sitting on people's laptops.</p>
 <p>Current closed-source AI labs see an enormous number of real sessions through their own products, and can mine them for training data. The open-source community and the open-weight labs have almost none. We think {{ site }} is a small step towards narrowing that gap.</p>
 
+<h2 id="language"><a href="#language">Do my traces have to be in English?</a></h2>
+<p>No. Traces in any language are welcome — Chinese, English, or any other language, alone or mixed with code. More languages are better, so don't translate a session just to share it. Titles and notes can be in the session's language too.</p>
+
 <h2 id="agent"><a href="#agent">Can my agent do this for me?</a></h2>
 <p>Yes. Paste this prompt into any agent. It reads <a href="/skill.md">the instructions</a>, picks sessions that look safe, shows you its list and waits for your OK.</p>
 {{ code(agent_prompt, "prompt") }}
@@ -15,7 +18,7 @@
 <p>Everyone. Published traces and feedback are public domain (<a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>), and anyone can <a href="/download-data">download all of it</a>. Treat it as public the moment you press publish.</p>
 
 <h2 id="name"><a href="#name">Is my name attached to my traces?</a></h2>
-<p>No. A trace never shows the username that uploaded it, on the web viewer or in the data bucket. Only you can see which traces you have uploaded. Feedback you leave on other people's traces does show your username.</p>
+<p>No. A trace never shows the username that uploaded it, on the web viewer or in the data bucket. Only you can see which traces you have uploaded, unless you choose to <a href="#contributions">list them on a public profile</a>. Feedback you leave on other people's traces does show your username.</p>
 <p>Your account still records which traces are yours, so that you can find them and delete them. If you'd rather it didn't, you can publish anonymously: tick the box on the draft, or mark the draft when you upload it with <code>commontraces upload --anonymous</code>. When an anonymous trace goes public we remove your account from it in our database. After that we can't tell it's yours, so it isn't in your list and you can't delete it.</p>
 
 {% if mail_on %}<h2 id="email"><a href="#email">Do I need to give an email?</a></h2>
@@ -84,7 +87,9 @@
 <p>A real task you used a model for. Failures are as useful as successes, especially if you add a note saying where it went wrong. On other people's traces, the most useful thing you can leave is a correction to one step.</p>
 
 <h2 id="contributions"><a href="#contributions">Can other people see what I've contributed?</a></h2>
-<p>Not which traces are yours. A published trace is public, but nothing on it says who shared it. Only you can see the traces you've uploaded that you didn't upload anonymously.</p>
+<p>Not which traces are yours, unless you choose to show them. A published trace is public, but nothing on it says who shared it.</p>
+<p>Your profile is private unless you make it public on <a href="/account#profile">your page</a>. Anyone can then open it at /user/ and your username. It shows when you joined and your totals for traces, turns and estimated tokens. Anonymous traces aren't counted. If you've shared only a few, someone could compare the totals with public traces and work out which are yours.</p>
+<p>You can also list your traces on a public profile. Anyone who opens it can then see which traces are yours, including ones you publish later. The list is only on your profile: your name still isn't on the traces themselves, in browse or in the download. Anonymous traces are never listed.</p>
 
 <h2 id="data"><a href="#data">How do I get the data?</a></h2>
 <p>See the <a href="/download-data">download data</a> page.</p>

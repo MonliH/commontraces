@@ -56,7 +56,7 @@ def test_flow():
     assert b.get("/download", follow_redirects=False).headers["location"] == "/download-data"
     assert b.get("/data", follow_redirects=False).headers["location"] == "/download-data"   # its address until now
     nav = b.get("/").text.split("<header>")[1].split("</header>")[0]
-    assert [x.split("<")[0] for x in nav.split('">')[2:6]] == ["browse", "download data", "contribute", "faq"]
+    assert [x.split("<")[0] for x in nav.split('">')[2:7]] == ["browse", "download data", "contribute", "progress", "faq"]
     assert b.post(f"/vote/i/{iid}", data={"csrf": cb}).status_code in (404, 405)  # no voting
     b.post(f"/item/{iid}/comment", data={"csrf": cb, "text": "step 2 skipped the tests", "step": "2", "verdict": "bad"})
     page = b.get(f"/item/{iid}").text
@@ -362,6 +362,9 @@ def test_proxy_settings(monkeypatch):
     monkeypatch.setattr(A, "ORIGIN_SECRET", "s3cret")
     assert c.get("/faq").status_code == 404
     assert c.get("/faq", headers={"X-Origin-Auth": "s3cret"}).status_code == 200
+    # the host's own check that a new copy is up doesn't come through the proxy, and learns nothing else
+    r = c.get("/healthz", headers={"Host": "healthcheck.railway.app"})
+    assert (r.status_code, r.text) == (200, "ok") and c.get("/healthz/x").status_code == 404
     monkeypatch.setattr(A, "ORIGIN_SECRET", "")
     from starlette.requests import Request
     req = lambda h: Request({"type": "http", "headers": [(k.lower().encode(), v.encode()) for k, v in h.items()], "client": ("10.0.0.1", 1)})
@@ -420,6 +423,7 @@ def test_install_files():
         assert "Share a session:" in text and "setup" not in text.replace("astral-sh/setup-uv", "")
         # and both put the privacy model in by default, with a way to skip it
         assert "model install" in text and "COMMONTRACES_NO_MODEL" in text and "Installing the privacy model" in text
+        assert "To skip the download, rerun with -" in text and "model skip" in text
         assert "gitleaks install" in text  # and the secret scanner, so the first clean doesn't wait for it
     skill = c.get("/skill.md").text
     assert "name: commontraces" in skill
@@ -869,11 +873,21 @@ def test_not_for_storing_files(monkeypatch):
     import hashlib
     packed = " ".join(hashlib.sha256(str(i).encode()).hexdigest() for i in range(5000))
     assert "packed or random" in ct.not_a_session(packed)
-    # and an account has so many bytes a day
-    monkeypatch.setattr(A, "DAILY_BYTES", 400)
-    assert a.post("/api/draft", json={"title": "first of the day", "content": trace("one")}, headers=h).status_code == 200
-    r = a.post("/api/draft", json={"title": "second of the day", "content": trace("two")}, headers=h)
-    assert r.status_code == 429 and "in the last day" in r.json()["error"]
+    # an account may upload so many an hour
+    with monkeypatch.context() as m:
+        m.setattr(A, "UPLOADS_AN_HOUR", 0)
+        r = a.post("/api/draft", json={"title": "one too many", "content": trace("one too many")}, headers=h)
+        assert r.status_code == 429 and "0 uploads an hour" in r.json()["error"]
+    assert A.UPLOADS_AN_HOUR == 500
+    # an account may have so many bytes waiting in drafts; what it has published doesn't count, even today's
+    monkeypatch.setattr(A, "WAITING_BYTES", 400)
+    r = a.post("/api/draft", json={"title": "first of the day", "content": trace("one")}, headers=h)
+    assert r.status_code == 200
+    second = {"title": "second of the day", "content": trace("two")}
+    no = a.post("/api/draft", json=second, headers=h)
+    assert no.status_code == 429 and "of drafts waiting" in no.json()["error"]
+    a.post(f"/item/{r.json()['id']}/publish", data={"csrf": ca, "ack": "yes"})
+    assert a.post("/api/draft", json=second, headers=h).status_code == 200
 
 
 def test_an_upload_full_of_unclosed_tags_does_not_hold_the_site_up():
@@ -887,6 +901,56 @@ def test_an_upload_full_of_unclosed_tags_does_not_hold_the_site_up():
     t = time.time()
     r = a.post("/api/draft", json={"title": "opened and never closed", "content": "\n".join(json.dumps(x) for x in rows)}, headers={"X-CSRF": ca})
     assert r.status_code in (200, 422) and time.time() - t < 5
+
+
+def test_pages_are_answered_while_an_upload_is_checked(monkeypatch):
+    """The calls the cli makes were `async def`, which run on the one thread that answers
+    everybody: while an upload was checked, every page waited (a second or more for the home
+    page on a day of many uploads). They're ordinary functions now, checked one at a time."""
+    import asyncio, threading
+    from fastapi.routing import APIRoute
+    assert not [r.path for r in A.app.routes if isinstance(r, APIRoute) and asyncio.iscoroutinefunction(r.endpoint)]
+    a, ca = client("first_in_line")
+    b, cb = client("second_in_line")
+    started, go = threading.Event(), threading.Event()
+    def slow(_text):
+        started.set()
+        go.wait(20)
+    monkeypatch.setattr(ct, "gitleaks_left", slow)
+    monkeypatch.setattr(A, "TURN_WAIT", 0.05)
+    got = {}
+    t = threading.Thread(target=lambda: got.update(r=a.post(
+        "/api/draft", json={"title": "the first one", "content": trace("first in line")}, headers={"X-CSRF": ca})))
+    t.start()
+    try:
+        assert started.wait(20)
+        # meanwhile pages are answered, and an upload that can be refused at a glance is
+        assert b.get("/").status_code == 200 and b.get("/browse").status_code == 200
+        assert b.post("/api/draft", json={"title": "x", "content": trace("second")}, headers={"X-CSRF": cb}).status_code == 400
+        assert TestClient(A.app).post("/api/draft", json={"title": "nobody's upload", "content": trace("second")}).status_code in (401, 403)
+        # the next upload waits for its turn, and so does publishing; waiting too long, it's told to come back
+        r = b.post("/api/draft", json={"title": "the second one", "content": trace("second in line")}, headers={"X-CSRF": cb})
+        assert r.status_code == 429 and r.json()["error"] == A.BUSY
+        assert b.post("/api/item/1/publish", json={"confirm": "public"}, headers={"X-CSRF": cb}).json()["error"] == A.BUSY
+    finally:
+        go.set()
+        t.join(20)
+    assert got["r"].status_code == 200, got["r"].text
+    monkeypatch.setattr(A, "TURN_WAIT", 20)
+    r = b.post("/api/draft", json={"title": "the second one", "content": trace("second in line")}, headers={"X-CSRF": cb})
+    assert r.status_code == 200, r.text
+    assert b.post(f"/api/item/{r.json()['id']}/publish", json={"confirm": "public"}, headers={"X-CSRF": cb}).status_code == 200
+    # with a dozen already waiting, one more is told at once
+    for _ in range(A.WAITING):
+        assert A._waiting.acquire(blocking=False)
+    try:
+        r = b.post("/api/draft", json={"title": "one too many", "content": trace("thirteenth in line")}, headers={"X-CSRF": cb})
+        assert r.status_code == 429 and r.json()["error"] == A.BUSY
+    finally:
+        for _ in range(A.WAITING):
+            A._waiting.release()
+    r = b.post("/api/draft", json={"title": "one too many", "content": trace("thirteenth in line")}, headers={"X-CSRF": cb})
+    assert r.status_code == 200, r.text
 
 
 def test_for_search_engines():
@@ -909,6 +973,8 @@ def test_for_search_engines():
             ) in html.unescape(anon.get("/faq").text)
     faq = html.unescape(anon.get("/faq").text)
     assert '<h2 id="hugging-face"><a href="#hugging-face">Why not just upload to Hugging Face?</a></h2>' in faq
+    assert '<h2 id="language"><a href="#language">Do my traces have to be in English?</a></h2>' in faq
+    assert "Traces in any language are welcome" in faq
     assert "in one place, all under CC0 (public domain). On Hugging Face, agent traces are spread across many separate datasets." in faq
     # the model paragraph names the model the cli installs, and links to it
     assert f'<a href="https://huggingface.co/{ct.DEFAULT_MODEL}">{ct.DEFAULT_MODEL}</a>) made for coding agent traces' in anon.get("/faq").text and "Everything published here is CC0" in front
@@ -1071,10 +1137,37 @@ def test_a_draft_shows_what_you_asked_and_lasts_a_week():
     # a trace saved before these were kept gets its counts at the next start
     i3 = a.post("/api/draft", json={"title": "from an older release", "content": long_trace("older", asks=3)}, headers=h).json()["id"]
     with A.db() as c:
-        c.execute("update items set n_turns=null, n_tokens=null, prompts=null where pid=?", (i3,))
+        assert c.execute("select n_model_turns from items where pid=?", (i3,)).fetchone()[0] == 3  # the model answered each ask
+        c.execute("update items set n_turns=null, n_tokens=null, n_model_turns=null, prompts=null where pid=?", (i3,))
         assert A.backfill(c) >= 1
-        row = c.execute("select prompts, n_turns, n_tokens from items where pid=?", (i3,)).fetchone()
-    assert row["n_turns"] == 3 and row["n_tokens"] > 50 and len(json.loads(row["prompts"])) == 3
+        row = c.execute("select prompts, n_turns, n_tokens, n_model_turns from items where pid=?", (i3,)).fetchone()
+    assert row["n_turns"] == 3 and row["n_tokens"] > 50 and len(json.loads(row["prompts"])) == 3 and row["n_model_turns"] == 3
+    # one from before the model's turns were counted has the rest, and gets only that
+    with A.db() as c:
+        c.execute("update items set n_model_turns=null, n_tokens=7 where pid=?", (i3,))
+        assert A.backfill(c) == 1 and A.backfill(c) == 0
+        row = c.execute("select n_turns, n_tokens, n_model_turns from items where pid=?", (i3,)).fetchone()
+    assert (row["n_turns"], row["n_tokens"], row["n_model_turns"]) == (3, 7, 3)
+    # a draft published while it was being counted has moved its file: it waits for the next round, and isn't counted as nothing
+    with A.db() as c:
+        row = c.execute("select id, blob_key from items where pid=?", (i3,)).fetchone()
+        c.execute("update items set n_model_turns=null where id=?", (row["id"],))
+    read = A.storage.get_text
+    def moved(store, key):
+        with A.db() as c:
+            c.execute("update items set blob_key=? where id=?", (key + ".moved", row["id"]))
+        raise FileNotFoundError(key)
+    A.storage.get_text = moved
+    try:
+        with A.db() as c:
+            assert A.backfill(c) == 0
+            assert c.execute("select n_model_turns from items where id=?", (row["id"],)).fetchone()[0] is None
+    finally:
+        A.storage.get_text = read
+    with A.db() as c:
+        c.execute("update items set blob_key=? where id=?", (row["blob_key"], row["id"]))
+        assert A.backfill(c) == 1
+        assert c.execute("select n_model_turns from items where id=?", (row["id"],)).fetchone()[0] == 3
 
 
 def test_drafts_uploaded_by_themselves_stop_when_nobody_reads_them(monkeypatch):
@@ -1089,7 +1182,7 @@ def test_drafts_uploaded_by_themselves_stop_when_nobody_reads_them(monkeypatch):
     assert since and A.time.time() - since < 60
     # three are waiting: the next one sent by a machine is refused with 423, and one she sends herself isn't
     r = a.post("/api/draft", json={"title": "auto 3", "content": long_trace("auto 3"), "auto": True}, headers=h)
-    assert r.status_code == 423 and "3 drafts are waiting for you at http://testserver/user/fern" in r.json()["error"]
+    assert r.status_code == 423 and "3 drafts are waiting for you at http://testserver/account" in r.json()["error"]
     assert a.post("/api/draft", json={"title": "by hand", "content": long_trace("by hand")}, headers=h).status_code == 200
     # her page says which ones arrived by themselves; the draft's page does too
     assert a.get("/user/fern").text.count("by itself") == 3 and "The cli uploaded this one by itself" in a.get(f"/item/{ids[0]}").text
@@ -1109,7 +1202,7 @@ def test_drafts_uploaded_by_themselves_stop_when_nobody_reads_them(monkeypatch):
     with A.db() as c:
         c.execute("update items set created=? where user_id=(select id from users where name='fern')", (A.time.time() - 2 * 86400,))
         waiting = c.execute("select sum(bytes) from items where user_id=(select id from users where name='fern')").fetchone()[0]
-    monkeypatch.setattr(A, "DAILY_BYTES", waiting + 100)   # room for today's upload by itself, but not on top of what waits
+    monkeypatch.setattr(A, "WAITING_BYTES", waiting + 100)   # room for this upload by itself, but not on top of what waits
     r = a.post("/api/draft", json={"title": "one too many", "content": long_trace("one too many")}, headers=h)
     assert r.status_code == 429 and "of drafts waiting" in r.json()["error"]
 
@@ -1371,3 +1464,176 @@ def test_the_upload_page_knows_the_same_generic_usernames_as_the_cli():
     js = (A.ROOT / "static" / "submit.js").read_text()
     listed = re.search(r"const GENERIC_USERS = new Set\(\[(.*?)\]\);", js, re.S).group(1)
     assert set(re.findall(r'"([^"]+)"', listed)) == set(ct.GENERIC_USERS)
+
+
+def test_a_profile_is_public_only_when_its_owner_says_so():
+    A._hits.clear()
+    a, ca = client("petra")
+    anon = TestClient(A.app)
+    h = {"X-CSRF": ca}
+    def share(words, how=""):
+        iid = a.post("/api/draft", json={"title": "title of " + words, "content": trace(words)}, headers=h).json()["id"]
+        a.post(f"/item/{iid}/publish", data={"csrf": ca, "ack": "yes", **({"anonymous": "yes"} if how else {})})
+        return iid
+    iid = share("petra's first")
+    numbers = lambda page: re.findall(r"<dt>([^<]+)</dt><dd>([^<]+)</dd>", page)
+    # an old setting doesn't count, and nobody can turn it on for someone else
+    with A.db() as c:
+        c.execute("update users set show_stats=1, show_traces=1 where name='petra'")
+    assert numbers(anon.get("/user/petra").text) == [] and "make it public" in a.get("/account").text
+    assert anon.post("/user/profile", data={"public": "yes"}, follow_redirects=False).headers["location"] == "/login"
+    assert a.post("/user/profile", data={"public": "yes"}).status_code == 403  # no csrf
+    assert numbers(anon.get("/user/petra").text) == [] and "make it public" not in anon.get("/user/petra").text
+    # public: the numbers, for anyone with the link, and no trace of which traces they are
+    r = a.post("/user/profile", data={"csrf": ca, "public": "yes"}, follow_redirects=False)
+    assert r.headers["location"] == "/account#profile" and "Public at" in a.get("/account").text
+    page = anon.get("/user/petra").text
+    with A.db() as c:
+        it = c.execute("select n_turns, n_model_turns, n_tokens from items where pid=?", (iid,)).fetchone()
+    assert numbers(page) == [("Traces", "1"), ("User turns", str(it["n_turns"])), ("Model turns", str(it["n_model_turns"])),
+                             ("Estimated Tokens", f"{it['n_tokens']:,}")]
+    assert iid not in page and "title of" not in page and "noindex" in page
+    assert '<meta property="og:description" content="petra on ' in page and ": 1 trace, " in page
+    assert "/user/" not in anon.get("/robots.txt").text  # a site that shows a preview of a link has to be let in
+    # its owner sees the same page there, and drafts and the rest at /account
+    assert numbers(a.get("/user/petra").text) == numbers(page) and "This is what everyone sees" in a.get("/user/petra").text
+    assert "title of" in a.get("/account").text and "This is what everyone sees" not in page
+    # a draft and an anonymous trace change nothing on it
+    a.post("/api/draft", json={"title": "not yet", "content": trace("petra's draft")}, headers=h)
+    share("petra's secret", "anonymous")
+    assert numbers(anon.get("/user/petra").text) == numbers(page) and "1 of them anonymously" in a.get("/account").text
+    # and back
+    a.post("/user/profile", data={"csrf": ca, "public": "no"})
+    assert numbers(anon.get("/user/petra").text) == [] and "make it public" in a.get("/account").text
+
+
+def test_a_profile_lists_traces_only_when_its_owner_says_so(monkeypatch):
+    A._hits.clear()
+    a, ca = client("quill")
+    anon, h = TestClient(A.app), {"X-CSRF": ca}
+    def draft(words):
+        return a.post("/api/draft", json={"title": "title of " + words, "content": trace(words)}, headers=h).json()["id"]
+    def publish(iid, **how):
+        a.post(f"/item/{iid}/publish", data={"csrf": ca, "ack": "yes", **how})
+        return iid
+    turn = lambda **what: a.post("/user/profile", data={"csrf": ca, **what})
+    listed = lambda q="": re.findall(r'<a href="/item/([a-z0-9]+)">', anon.get("/user/quill" + q).text)
+    one, two = publish(draft("quill one")), publish(draft("quill two"))
+    secret, waiting = publish(draft("quill secret"), anonymous="yes"), draft("quill waiting")
+    # the list needs a public profile, and a public profile doesn't have one by itself
+    turn(traces="yes")
+    assert listed() == [] and "list my traces" not in a.get("/account").text
+    turn(public="yes")
+    assert listed() == [] and "list my traces" in a.get("/account").text and "Your public profile lists" not in a.get(f"/item/{waiting}").text
+    turn(traces="yes")
+    assert listed() == [two, one] and "stop listing them" in a.get("/account").text     # newest first; no draft, nothing anonymous
+    assert "Your public profile lists your traces" in a.get(f"/item/{waiting}").text     # said before one more is published
+    # and nowhere else says whose they are
+    for path in (f"/item/{one}", f"/item/{one}.jsonl", "/browse", "/", "/search?q=title", "/data/index.jsonl"):
+        r = anon.get(path)
+        assert r.status_code == 200 and "/user/quill" not in r.text and '"quill"' not in r.text and ">quill<" not in r.text, path
+    # a page at a time
+    monkeypatch.setattr(A, "PROFILE_PAGE", 1)
+    assert listed() == [two] and listed("?p=2") == [one] and listed("?p=3") == [] and listed("?p=-4") == [two]
+    assert 'href="?p=2"' in anon.get("/user/quill").text and "More" not in anon.get("/user/quill?p=2").text
+    monkeypatch.undo()
+    # hidden or deleted, a trace leaves it
+    with A.db() as c:
+        c.execute("update items set dead=1 where pid=?", (one,))
+    assert listed() == [two]
+    # private takes the list away for good: public again doesn't bring it back
+    turn(public="no")
+    assert listed() == []
+    turn(public="yes")
+    assert listed() == [] and "list my traces" in a.get("/account").text
+
+
+def test_metrics_count_what_is_public_hour_by_hour():
+    import time
+    KEYS = ("turns", "model_turns", "tokens", "traces", "users")
+    def fresh():
+        A._metrics["at"] = 0  # a count is kept for a minute; this asks for a new one
+        return A.metrics_data()
+    total = lambda d: {k: sum(d[k]) for k in KEYS}
+    def during(d, key, hour):  # what a count has for one hour, whichever hour it starts at
+        i = hour - d["start"] // 3600
+        return d[key][i] if 0 <= i < len(d[key]) else 0
+    a, ca = client("meter")
+    d0 = fresh()
+    assert d0["start"] % 3600 == 0 and d0["start"] <= d0["now"] < d0["start"] + 3600 * len(d0["traces"])
+    assert len({len(d0[k]) for k in KEYS}) == 1                       # an entry for every hour from the first to this one
+    with A.db() as c:
+        assert total(d0)["users"] == c.execute("select count(*) from users").fetchone()[0]
+    # a draft is nobody's business but its owner's, so it isn't counted
+    iid = a.post("/api/draft", json={"title": "counted once it is public", "content": trace("metrics one")}, headers={"X-CSRF": ca}).json()["id"]
+    assert total(fresh()) == total(d0)
+    a.post(f"/item/{iid}/publish", data={"csrf": ca, "ack": "yes"})
+    with A.db() as c:
+        it = c.execute("select id, n_turns, n_model_turns, n_tokens, published from items where pid=?", (iid,)).fetchone()
+    d1 = fresh()
+    assert it["n_turns"] == 1 and it["n_model_turns"] == 1 and it["n_tokens"] > 0
+    assert total(d1) == {**total(d0), "traces": total(d0)["traces"] + 1, "turns": total(d0)["turns"] + 1,
+                         "model_turns": total(d0)["model_turns"] + 1,  # what the person asked, and what the model answered
+                         "tokens": total(d0)["tokens"] + it["n_tokens"]}
+    # it is counted in the hour it was published, to the last moment of that hour
+    hour = d1["now"] // 3600 - 3
+    with A.db() as c:
+        c.execute("update items set published=? where id=?", (hour * 3600 + 3599.9, it["id"]))
+    d2 = fresh()
+    assert total(d2) == total(d1) and during(d2, "traces", hour) == during(d1, "traces", hour) + 1
+    assert during(d2, "traces", hour + 1) == during(d1, "traces", hour + 1)
+    assert during(d2, "traces", int(it["published"] // 3600)) == during(d1, "traces", int(it["published"] // 3600)) - 1
+    assert during(d2, "tokens", hour) == during(d1, "tokens", hour) + it["n_tokens"]
+    # an account made before anything else moves the start back, and every hour since is there
+    with A.db() as c:
+        c.execute("update users set created=? where name='meter'", (d2["start"] - 2 * 3600 - 1,))
+    d3 = fresh()
+    assert d3["start"] == d2["start"] - 3 * 3600 and d3["users"][0] == 1
+    assert d3["traces"][:3] == [0, 0, 0] and d3["traces"][3:] == d2["traces"]
+    # the page carries the same counts, and the address that the page asks every minute gives them too
+    anon = TestClient(A.app)
+    page = anon.get("/progress")
+    assert anon.get("/metrics", follow_redirects=False).headers["location"] == "/progress"  # what it was called before
+    assert page.status_code == 200 and "noindex" not in page.text and re.search(r'<link rel="canonical" href="[^"]*/progress">', page.text)
+    assert json.loads(html.unescape(re.search(r'<script type="application/json" id="metrics-data">(.*?)</script>', page.text, re.S).group(1))) == d3
+    assert f'<b>{total(d3)["traces"]:,}</b>' in page.text and "/static/metrics.js?v=" in page.text
+    assert re.findall(r'<section class="chart" data-key="(\w+)"', page.text) == ["turns", "tokens", "traces", "users"]
+    assert "<h2>Estimated Tokens</h2>" in page.text and "<table" not in page.text
+    # turns are two lines in one plot: the person's and the model's
+    assert f'<b>{total(d3)["turns"]:,}</b> user turns' in page.text and f'<b>{total(d3)["model_turns"]:,}</b> model turns' in page.text
+    assert 'data-key="turns" data-also="model_turns"' in page.text
+    r = anon.get("/metrics.json")
+    assert r.json() == d3 and r.headers["cache-control"] == "no-store"
+    assert "/progress</loc>" in anon.get("/sitemap.xml").text and '<a href="/progress">progress</a>' in anon.get("/").text
+    # a count is reused for a minute, however many people ask
+    b, cb = client("meter2")
+    assert A.metrics_data() is d3 and total(fresh())["users"] == total(d3)["users"] + 1
+    # hidden or deleted, a trace leaves the counts
+    with A.db() as c:
+        c.execute("update items set dead=1 where id=?", (it["id"],))
+    assert total(fresh())["traces"] == total(d1)["traces"] - 1
+    with A.db() as c:
+        c.execute("update items set dead=0 where id=?", (it["id"],))
+    assert total(fresh())["traces"] == total(d1)["traces"]
+    a.post(f"/item/{iid}/delete", data={"csrf": ca})
+    assert total(fresh())["traces"] == total(d1)["traces"] - 1 and total(A.metrics_data())["tokens"] == total(d0)["tokens"]
+
+
+def test_a_trace_where_the_model_never_answered_is_refused():
+    c, csrf = client("noreply")
+    def send(*replies, harness="pi"):
+        msgs = [{"role": "user", "content": "look at my files " + str(len(replies))}, *({"role": "assistant", **r} for r in replies)]
+        return c.post("/api/draft", json={"title": "look at my files", "content": ct.to_sts(harness, None, msgs)}, headers={"X-CSRF": csrf})
+    blank = {"content": "", "model": "m"}
+    for harness in ("pi", "codex"):
+        r = send(blank, blank, harness=harness)
+        assert r.status_code == 400 and "one model reply" in r.text
+    assert send({"content": "\n\n"}).status_code == 400
+    assert send({"content": "", "reasoningContent": "[reasoning]"}).status_code == 400   # only a stand-in for it
+    # in the other formats too, where a blank step is still read as one
+    raw = json.dumps({"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": ""}]})
+    assert c.post("/api/draft", json={"title": "say hi", "content": raw}, headers={"X-CSRF": csrf}).status_code == 400
+    # any one of text, reasoning or a tool call is an answer
+    assert send(blank, {"content": "hello"}).status_code == 200
+    assert send({"content": "", "reasoningContent": "hmm"}).status_code == 200
+    assert send({"content": "", "toolCalls": [{"id": "t", "function": {"name": "read", "arguments": "{}"}}]}).status_code == 200

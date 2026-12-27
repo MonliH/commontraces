@@ -25,6 +25,7 @@ import argparse
 import base64
 import glob
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -39,7 +40,7 @@ import urllib.error
 import urllib.request
 import zlib
 
-__version__ = "0.4.9"
+__version__ = "0.4.13"
 
 # ---------------------------------------------------------------------------
 # Redaction rules. The server serves these as /rules.json and the browser
@@ -1715,6 +1716,18 @@ def _msg(role, content="", **kw):
     return m
 
 
+NO_REASONING = "[reasoning]"  # stands where Codex kept its reasoning encrypted, with no summary to show
+
+
+def has_reply(m: dict) -> bool:
+    """Whether a message is the model saying or doing something: text, a picture, reasoning
+    or a tool call. A call that failed leaves a message with none of them."""
+    if m.get("role") != "assistant":
+        return False
+    think = str(m.get("reasoningContent") or "").strip()
+    return bool(str(m.get("content") or "").strip() or m.get("attachments") or m.get("toolCalls") or (think and think != NO_REASONING))
+
+
 def _lines(raw: str, lenient: bool = False):
     """JSONL rows, or None if a line isn't JSON. Lines end at "\n" only:
     str.splitlines also breaks at U+2028 and friends, which JSON allows inside
@@ -1958,9 +1971,11 @@ def from_codex(rows):
         elif t == "reasoning":
             txt = _text_of(p.get("summary")) or _text_of(p.get("content"))
             if msgs and msgs[-1]["role"] == "assistant" and not msgs[-1]["content"]:
-                msgs[-1]["reasoningContent"] = txt
+                if txt:  # several in a row are one step: each adds to it, and one with nothing to show changes nothing
+                    had = msgs[-1].get("reasoningContent")
+                    msgs[-1]["reasoningContent"] = f"{had}\n{txt}" if had and had != NO_REASONING else txt
             else:
-                msgs.append(_msg("assistant", "", reasoningContent=txt or "[reasoning]"))
+                msgs.append(_msg("assistant", "", reasoningContent=txt or NO_REASONING))
         elif t in ("function_call", "custom_tool_call", "local_shell_call"):
             args = p.get("arguments") if t == "function_call" else p.get("input") or p.get("action")
             call = {"id": p.get("call_id") or p.get("id"), "function": {"name": p.get("name") or "shell", "arguments": _args(args)}}
@@ -2013,10 +2028,41 @@ def from_gemini(obj):
     return msgs, model
 
 
+# What stands before a summary the harness made of earlier messages, which the model reads as a
+# message from the user. The words are pi's; Antigravity's summaries get the same ones.
+SUMMARY = {"compaction": "The conversation history before this point was compacted into the following summary:",
+           "branch_summary": "The following is a summary of a branch that this conversation came back from:"}
+
+
+def summed_up(kind: str, text: str) -> dict:
+    """The message that keeps a summary where the harness made it. What it sums up is still there, before it."""
+    text = re.sub(r"^<summary>|</summary>$", "", text.strip()).strip()  # Antigravity's come with the tags on
+    return _msg("user", f"{SUMMARY[kind]}\n\n<summary>\n{text}\n</summary>")
+
+
+def pi_branch(rows: list) -> list:
+    """The rows on a pi session's final branch. Going back in pi (/tree) and trying something
+    else keeps both attempts in the file, each row naming the one before it. pi goes on
+    from the last row, so the conversation is what leads to that one. Files without those
+    names (pi's first version, and the shared format) are one conversation already."""
+    by_id = {r["id"]: r for r in rows if r.get("type") != "session" and isinstance(r.get("id"), str)}
+    if not by_id or not all(isinstance(r.get("id"), str) and "parentId" in r for r in rows if r.get("type") != "session"):
+        return rows
+    on, at = set(), [r for r in rows if r.get("type") != "session"][-1]
+    while at and at["id"] not in on:
+        on.add(at["id"])
+        at = by_id.get(at["parentId"]) if isinstance(at["parentId"], str) else None
+    return [r for r in rows if r.get("type") == "session" or r["id"] in on]
+
+
 def from_pi_or_sts(rows):
     msgs, model, harness = [], None, None
     seen = 0  # pictures so far: the next one's marker says seen + 1
-    for r in rows:
+    for r in pi_branch(rows):
+        said = r.get("summary") if r.get("type") in SUMMARY else None
+        if isinstance(said, str) and said.strip():
+            msgs.append(summed_up(r["type"], said))
+            continue
         if r.get("type") == "session":
             harness = r.get("harness")
             model = r.get("model") or model
@@ -2025,7 +2071,6 @@ def from_pi_or_sts(rows):
         if not isinstance(m, dict):
             continue
         role = m.get("role")
-        model = m.get("model") or model
         # A trace in the shared format has its pictures beside the text, already numbered.
         att = [a for a in m.get("attachments") or [] if isinstance(a, dict)] if isinstance(m.get("attachments"), list) else []
         content = m.get("content")
@@ -2048,9 +2093,15 @@ def from_pi_or_sts(rows):
                     text.append(_text_of([b], att))
         else:
             text.append(_text_of(content, att))
-        msgs.append(_msg(role if role in ("user", "assistant", "system") else "user", "\n".join(x for x in text if x),
-                         reasoningContent="\n".join(x for x in think if x), toolCalls=calls, model=m.get("model"),
-                         attachments=att))
+        msg = _msg(role if role in ("user", "assistant", "system") else "user", "\n".join(x for x in text if x),
+                   reasoningContent="\n".join(x for x in think if x), toolCalls=calls, model=m.get("model"),
+                   attachments=att)
+        # pi keeps a row for a call that failed, with nothing in it but the error. It isn't a
+        # step, and the model it was sent to isn't the one that did the work.
+        if role == "assistant" and not has_reply(msg) and not msg.get("reasoningContent"):
+            continue
+        model = m.get("model") or model
+        msgs.append(msg)
     return msgs, model, harness
 
 
@@ -2753,13 +2804,14 @@ def from_cursor_cli(path: str, sid: str = ""):
 #   type 14     what the person sent: 19 {2 the text, 3 the same in parts {1 text}, 9 media}
 #   type 15     the model's turn: 20 {1 text, 3 thinking, 5 thinking withheld,
 #               7 tool calls {1 id, 2 name, 3 arguments as JSON}, 20 media}
+#   type 23     its summary of the turns so far, made when it compacts the context: 30 {5 text}
 #   type 132    a tool's result: 140 {2 {1 text, 4 media}}
 #   type 101    a note put into the conversation: 114 {2 {1 heading}, 4 {3 sender, 4 text}, 6 media}
 #   media       1 type, 2 the bytes, or 5 a copy under brain/<id>/, 23 {1 sha256}, 25 the file it came from
 # `trajectory_metadata_blob` has the folder (7) and, for a subagent's conversation,
 # its parent's id (5). `executor_metadata` has each turn's model (9 execution id,
-# 10 {1 {28 name}}). The harness's prompt, its reminders, its own error notes (type
-# 17) and its summaries of earlier turns (type 23) are left out. The app's folder,
+# 10 {1 {28 name}}). The harness's prompt, its reminders and its own error notes (type
+# 17) are left out. The app's folder,
 # ~/.gemini/antigravity/conversations, is looked in too, for databases of this shape.
 def _agy(buf) -> dict:
     """One protobuf message as {field number: [values]}."""
@@ -2906,6 +2958,9 @@ def from_antigravity(path: str, sid: str = ""):
             model = mod or model
             if text or think or calls:
                 msgs.append(_msg("assistant", text, reasoningContent=think, toolCalls=calls, model=mod, attachments=att))
+        elif typ == 23:
+            if _agy_str(step, 30, 5).strip():
+                msgs.append(summed_up("compaction", _agy_str(step, 30, 5)))
         elif typ == 101:
             s = _agy(_agy_get(step, 114))
             sender, text = _agy_str(s, 4, 3), _agy_str(s, 4, 4)
@@ -3394,6 +3449,8 @@ def call(site: str, method: str, path: str, body=None, token: str | None = None,
             reason += (". Python can't find your system's certificates. On a Mac with Python from python.org, "
                        "run 'Install Certificates.command' in its Applications folder, or install with uv.")
         raise SiteError(0, f"couldn't reach {site}: {reason}") from None
+    except (OSError, http.client.HTTPException) as e:  # it took the request, and the answer never came or was cut off
+        raise SiteError(0, f"{site} didn't answer: {e or type(e).__name__}") from None
 
 
 def device_start(site: str) -> dict:
@@ -3474,12 +3531,18 @@ def need_token(site: str, arg: str | None) -> str:
     return login(site)["token"]
 
 
+UPLOAD_WAITS = (3, 10)  # seconds before the second try of an upload, and before the third
+
+
 def upload_draft(site: str, token: str, content: str, title: str, notes: str = "", outcome: str = "unsure",
                  anonymous: bool = False, auto: bool = False) -> dict:
     """Save a private draft. With a bucket, the file goes straight to it and only the
     metadata goes to the site. anonymous marks the draft to be published without your account on it. auto says
     nobody chose this session (`commontraces auto on`): the draft's page says so, and
-    the site refuses it when earlier ones are going unread."""
+    the site refuses it when earlier ones are going unread.
+
+    When the site or the bucket can't be reached, or fails (a 5xx), the upload is tried twice
+    more from the start. What the site refuses isn't tried again: it would refuse it again."""
     meta = {"title": title, "notes": notes, "outcome": outcome, "kind": "trace"}
     if auto:
         meta["auto"] = True
@@ -3491,22 +3554,40 @@ def upload_draft(site: str, token: str, content: str, title: str, notes: str = "
         ask["sha"] = msgs_sha(detect_and_convert(content)[2])
     except (ValueError, KeyError, TypeError):
         pass
-    try:
-        up = call(site, "POST", "/api/upload", ask, token)
-    except SiteError as e:
-        if e.status != 404:
-            raise
-        meta["content"] = content
-    else:
-        put = urllib.request.Request(up["url"], data=data, method="PUT", headers=up["headers"])
+    asked = False  # an earlier try got as far as asking the site to save the draft
+    for wait in (*UPLOAD_WAITS, None):
+        up, saving = None, False
         try:
-            urllib.request.urlopen(put, timeout=300).close()
-        except urllib.error.URLError as e:
-            raise SiteError(0, f"the upload to storage failed: {getattr(e, 'reason', e)}") from None
-        meta["key"] = up["key"]
-    res = call(site, "POST", "/api/draft", meta, token, timeout=300)
-    res["review_url"] = site + res["review_url"]
-    return res
+            try:
+                up = call(site, "POST", "/api/upload", ask, token)
+            except SiteError as e:
+                if e.status != 404:
+                    raise
+            if up:
+                send_file(up, data)
+            saving = True
+            res = call(site, "POST", "/api/draft", {**meta, **({"key": up["key"]} if up else {"content": content})}, token, timeout=300)
+            res["review_url"] = site + res["review_url"]
+            return res
+        except SiteError as e:
+            # The site had saved it, and only its answer was lost: the next try hears that it's there.
+            there = re.search(r"already uploaded this one: \S*/item/([A-Za-z0-9]+)$", str(e))
+            if asked and e.status == 409 and there:
+                return {"id": there.group(1), "review_url": f"{site}/item/{there.group(1)}"}
+            if wait is None or 0 < e.status < 500:
+                raise
+            asked = asked or saving
+            print(f"The upload didn't go through ({e}). Trying again in {wait} seconds.", file=sys.stderr, flush=True)
+            time.sleep(wait)
+
+
+def send_file(up: dict, data: bytes) -> None:
+    """Send the file to the address in the bucket that the site gave for it."""
+    put = urllib.request.Request(up["url"], data=data, method="PUT", headers=up["headers"])
+    try:
+        urllib.request.urlopen(put, timeout=300).close()
+    except (OSError, http.client.HTTPException) as e:
+        raise SiteError(0, f"the upload to storage failed: {getattr(e, 'reason', e)}") from None
 
 
 def trace_id(said: str):
@@ -3575,8 +3656,8 @@ def pii_model_of(cleaned: str) -> str | None:
 
 def offer_model() -> None:
     """Once, at the keyboard, before the first upload: put the privacy model in, for anyone
-    whose install didn't. Ours goes in without a question, as the installer does it. A
-    model of the torch kind is gigabytes, so that one is asked about. It's one try: if it
+    whose install didn't, unless they chose to go without (`model skip`). Ours goes in
+    without a question, as the installer does it. A model of the torch kind is gigabytes, so that one is asked about. It's one try: if it
     fails or you stop it, the rules run alone until `commontraces model install`."""
     cfg = load_config()
     if model_ready() or cfg.get("model_asked") or not sys.stdin.isatty():
@@ -5820,8 +5901,9 @@ def main(argv=None):
     rd.add_argument("text", nargs="+", help="the exact text to take out. Several are fine")
     rd.add_argument("--as", dest="label", default="PRIVATE", help="what to call it: PERSON, COMPANY, ... (default PRIVATE)")
     rd.add_argument("--json", **J)
-    md = sub.add_parser("model", help="the privacy model that reads sessions on this machine: status, install, use, remove")
-    md.add_argument("action", nargs="?", default="status", choices=["status", "install", "use", "remove"])
+    md = sub.add_parser("model", help="the privacy model that reads sessions on this machine: status, install, skip, use, remove. "
+                        "`skip` goes without it, so the first upload doesn't install it")
+    md.add_argument("action", nargs="?", default="status", choices=["status", "install", "skip", "use", "remove"])
     md.add_argument("name", nargs="?", help="for `use`: a Hugging Face repo or a folder; `default` goes back to " + DEFAULT_MODEL)
     md.add_argument("--json", **J)
     gk = sub.add_parser("gitleaks", help="the secret scanner that reads sessions on this machine after the rules: status, install, remove")
@@ -6121,6 +6203,8 @@ def run(a, site: str) -> int:
         elif a.action == "install":
             if not model_install(print):
                 return 1
+        elif a.action == "skip":  # what the installers run for --no-model: see offer_model
+            save_config({**load_config(), "model_asked": True})
         elif a.action == "remove":
             import shutil
             shutil.rmtree(model_env(), ignore_errors=True)
