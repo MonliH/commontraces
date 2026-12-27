@@ -32,6 +32,17 @@ def test_pii():
     assert "/Users/[USER_1]/code" in out
     assert "127.0.0.1" in out and "1.2.3.4" in out and "test@example.com" in out and "/home/ubuntu/x" in out
 
+def test_windows_home_user():
+    for home in ["C:/Users/", "z:/users/", "D:/uSeRs\\", "c:\\users\\", "E:\\\\USERS\\\\", "F:\\UsErs/"]:
+        path = home + "sky.blue-2/src"
+        expected = home + "[USER_1]/src"
+        assert ct.Redactor().apply_rules(path) == expected
+        assert ct.Redactor().apply_rules(expected) == expected
+        assert json.loads(ct.Redactor().apply_structured(json.dumps({"path": path})))["path"] == expected
+        assert not ct.scan_secrets(path)
+    for path in ["/users/sky/api", "https://example.org/users/sky", "C:/users/runner/src", r"d:\USERS\admin\src"]:
+        assert ct.Redactor().apply_rules(path) == path
+
 def test_card_luhn():
     out = ct.Redactor().apply_rules("card 4111 1111 1111 1111 and id 1234567890123")
     assert "4111" not in out and "1234567890123" in out

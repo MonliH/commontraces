@@ -108,7 +108,7 @@ RULES = [
     {"id": "ipv4", "kind": "pii", "label": "IP", "check": "public_ip",
      "pattern": r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"},
     {"id": "home_user", "kind": "pii", "label": "USER", "group": 1, "check": "not_generic_user",
-     "pattern": r"(?:/Users/|/home/|[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9._\-]{2,64})"},
+     "pattern": r"(?:/Users/|/home/|[A-Za-z]:(?:/|\\{1,2})[Uu][Ss][Ee][Rr][Ss](?:/|\\{1,2}))([A-Za-z0-9._\-]{2,64})"},
 ]
 
 GENERIC_USERS = {"user", "ubuntu", "root", "runner", "admin", "node", "app", "USER",
