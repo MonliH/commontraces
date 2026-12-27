@@ -1638,6 +1638,60 @@ def pictures_out(text: str, cleaned: str) -> tuple[str, str | None]:
     return "\n".join(lines), folder
 
 
+def pictures_off(text: str) -> str:
+    """Leave out both files and inline pictures without rebuilding an edited trace."""
+    def unique(pairs):
+        d = dict(pairs)
+        if len(d) != len(pairs):  # a second message could hide the first one's pictures
+            raise ValueError
+        return d
+
+    def unexpected(o):
+        if isinstance(o, dict):
+            # Reject other agents' embedded file blocks rather than guessing how to edit them.
+            return ("attachments" in o or _blob_of(o) is not None
+                    or ("data" in o and str(o.get("type")).lower().startswith("image"))
+                    or any(unexpected(k) or unexpected(v) for k, v in o.items()))
+        if isinstance(o, list):
+            return any(unexpected(v) for v in o)
+        if not isinstance(o, str):
+            return False
+        # Even a bare base64 field with no media type may carry a picture.
+        if o.startswith(("iVBORw0KGg", "/9j/", "R0lGOD", "UklGR")) and image_kind(base64.b64decode(o[:16])):
+            return True
+        return "data:image/" in o.lower()
+
+    lines, n = text.split("\n"), 0
+    note = "[image left out: pictures are turned off]"
+    for i, line in enumerate(lines):
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line, object_pairs_hook=unique)
+            if not isinstance(row, dict) or row.get("type") not in ("session", "message"):
+                raise ValueError
+            if row["type"] == "message":
+                m = row.get("message")
+                if not isinstance(m, dict) or not isinstance(m.get("content", ""), str):
+                    raise ValueError
+                if "attachments" in m:
+                    att = m.pop("attachments")
+                    if not isinstance(att, list) or any(
+                            not isinstance(a, dict) or not isinstance(a.get("type"), str) or a["type"] not in IMAGE_TYPES for a in att):
+                        raise ValueError
+                    if "content" in m:
+                        for j in range(n + 1, n + len(att) + 1):
+                            m["content"] = m["content"].replace(f"[image {j}]", note, 1)
+                    n += len(att)
+                    if att:  # an empty list is already picture-free; preserve the line verbatim
+                        lines[i] = json.dumps(row, ensure_ascii=False) + ("\r" if line.endswith("\r") else "")
+            if unexpected(row):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise SystemExit(f"Can't safely leave pictures out of line {i + 1} of the cleaned file.") from None
+    return "\n".join(lines)
+
+
 def pictures_in(text: str, cleaned: str) -> str:
     """The reverse, for upload: put the pictures' bytes back from their files. A picture
     whose file is gone is left out, and the rest are numbered again."""
@@ -3705,10 +3759,10 @@ def prepare(target: str, use_model: bool | None = None, include_sub: bool = Fals
     cache = load_cache()
     made = cache.setdefault("cleaned", {})  # cleaned file -> the session and folder it came from
     if path.endswith(".cleaned.jsonl") and os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", newline=None if KEEP_IMAGES else "") as f:
             text = f.read()
-        image_dir = picture_folder(path) if os.path.isdir(picture_folder(path)) else None
-        text = pictures_in(text, path)  # the pictures are files beside it; one you deleted stays out
+        image_dir = picture_folder(path) if KEEP_IMAGES and os.path.isdir(picture_folder(path)) else None
+        text = pictures_in(text, path) if KEEP_IMAGES else pictures_off(text)
         dest, by, harness, redacted = path, {}, "cleaned file", []
         model, on_disk, gl = None, None, None  # it was cleaned when it was made; what you changed since is kept
         try:  # which model that was is in the file beside it
@@ -5891,8 +5945,9 @@ def main(argv=None):
             return 0
     site = site_of(a.site)
     as_json = getattr(a, "json", False)
+    global KEEP_IMAGES
+    keep = KEEP_IMAGES
     if getattr(a, "no_images", False):
-        global KEEP_IMAGES
         KEEP_IMAGES = False
     try:
         code = run(a, site)
@@ -5914,6 +5969,8 @@ def main(argv=None):
         raise
     except KeyboardInterrupt:
         return 130
+    finally:
+        KEEP_IMAGES = keep
 
 
 def want_model(a) -> bool | None:
