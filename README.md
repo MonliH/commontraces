@@ -182,6 +182,7 @@ Your page counts what you've shared: the number of traces, and the turns and tok
 | Cursor CLI | `~/.cursor/chats` |
 | OpenCode | `~/.local/share/opencode/opencode.db` |
 | Goose | `~/.local/share/goose/sessions/sessions.db` |
+| gptme | `~/.local/share/gptme/logs/*/conversation.jsonl` |
 
 OpenAI-style message lists and Hugging Face trace files work too. Antigravity, Cursor, OpenCode and Goose keep sessions in SQLite databases, so use the cli for them: `commontraces list` shows each session, and `prep` reads the database without changing it.
 
