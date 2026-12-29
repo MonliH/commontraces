@@ -187,6 +187,13 @@ OpenAI-style message lists and Hugging Face trace files work too. Antigravity, C
 
 Each session becomes [Hugging Face's trace format](https://huggingface.co/docs/hub/en/session-traces-format). Instructions the agent adds to your messages (CLAUDE.md, AGENTS.md, system prompts) and metadata like your working directory are dropped.
 
+For Claude Code and Codex, the header (the file's first line) also says what the session used, where its log does:
+
+- `usage`: tokens in the session's own model calls, not its sub-agents'. The four counts don't overlap: `input_tokens` leaves out what was read from or written to the cache.
+- `subagents`: how many it started, and their `usage` together. Without this field, whether it started any isn't known.
+- `duration_ms`: from the first message to the last, waiting for you included. The times themselves aren't kept.
+- `harness_version`: the agent's version.
+
 ## How good is the cleaning?
 
 We planted fake secrets and personal details into 40 real coding-agent sessions and checked what each method removed:

@@ -84,6 +84,10 @@ class Redactor {
     return this.applyRules(text);
   }
   applyValues(text, vals) {
+    // A number can stand in the JSON itself, in a tool's arguments say. The placeholder goes
+    // there with quotes around it, or the file stops being JSON.
+    let json = null;
+    const isJson = () => json ??= text.split("\n").every((l) => { try { return !l.trim() || (JSON.parse(l), true); } catch { return false; } });
     vals = [...new Map(vals.map((v) => [v[0].trim(), v])).values()].sort((a, b) => b[0].length - a[0].length);
     for (const [raw, label] of vals) {
       const v = raw.trim();
@@ -93,10 +97,12 @@ class Redactor {
       // whole words only, so "Ann" doesn't turn "Annotate" into "[PERSON_1]otate". In JSON a new
       // line is written \n: a word right after one starts a line, though an n comes before it.
       const rx = new RegExp("(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt]))(?:" + quote(written) + (written === v ? "" : "|" + quote(v)) + ")(?![A-Za-z0-9_])", "g");
-      const n = (text.match(rx) || []).length;
+      const bare = /^(?:[-+.\deE]+|true|false|null)$/.test(v) && isJson();
+      const tokens = /"(?:[^"\\]|\\.)*"|-?\d[-+.\deE]*/g;  // every string and every number
+      const n = (bare ? text.match(tokens) || [] : [text]).reduce((k, s) => k + (s.match(rx) || []).length, 0);
       if (!n) continue;
       const ph = this.ph(v, label, "pii", n);
-      text = text.replace(rx, () => ph);
+      text = bare ? text.replace(tokens, (s) => s[0] === '"' ? s.replace(rx, () => ph) : s.match(rx) ? `"${ph}"` : s) : text.replace(rx, () => ph);
     }
     return text;
   }

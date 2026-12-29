@@ -1765,6 +1765,7 @@ def api_draft(request: Request, body: bytes = Depends(body_of)):
         if kind == "trace":
             try:
                 harness, model, msgs = ct.detect_and_convert(content)
+                facts = ct.session_facts(content, harness)
             except ValueError as e:
                 raise HTTPException(400, f"couldn't read this as a trace: {e}. Upload it as an artifact instead.")
             n_msgs = len(msgs)
@@ -1777,7 +1778,7 @@ def api_draft(request: Request, body: bytes = Depends(body_of)):
                 raise HTTPException(422, f"this doesn't read like an agent session: {junk}")
             harness = str(d.get("harness") or harness)[:40]
             sha = ct.msgs_sha(msgs)  # the messages, whatever the title says
-            content = ct.to_sts(harness, model, msgs, title)
+            content = ct.to_sts(harness, model, msgs, title, facts)
             pics = ct.attachments(msgs)  # checked for what they are, and capped, by detect_and_convert
             n_images = len(pics)
             prompts = json.dumps(ct.asked(msgs), ensure_ascii=False).replace("\x00", "")
