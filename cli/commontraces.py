@@ -1905,6 +1905,59 @@ def from_copilot(rows):
     return msgs, model
 
 
+def _copilot_context(r):
+    """[context: name] markers for the files and code the person attached: the
+    variables carry uri+range pointers to them, not the text itself."""
+    marks = []
+    for v in ((r.get("variableData") or {}).get("variables") or []):
+        if isinstance(v, dict) and v.get("name"):
+            marks.append(f"[context: {v['name']}]")
+    return marks
+
+
+def _copilot_reply(r):
+    """(text, toolCalls) from a response's parts: markdown chunks, file references
+    and serialized tool invocations; progress notes, undo stops and the rest of the
+    editor's chrome are skipped."""
+    text, marks, calls = [], [], []
+    for p in r.get("response") or []:
+        if isinstance(p, str):
+            text.append(p)
+            continue
+        if not isinstance(p, dict):
+            continue
+        kind = p.get("kind")
+        if "value" in p and kind is None:
+            text.append(str(p["value"]))
+        elif kind == "inlineReference":
+            name = (p.get("inlineReference") or {}).get("name")
+            marks.append(f"[file: {name}]" if name else "[file]")
+        elif kind == "toolInvocationSerialized":
+            calls.append({"id": p.get("toolCallId"), "function": {"name": str(p.get("toolId") or p.get("toolName") or "tool"),
+                          "arguments": str((p.get("invocationMessage") or {}).get("value") or "")}})
+        elif kind in ("warning", "markdownVuln"):
+            text.append(str(p.get("content") or p.get("value") or ""))
+    return "\n".join(x for x in [*text, *marks] if x), calls
+
+
+def from_copilot_chat(obj):
+    """A saved chat panel session in VS Code-family editors:
+    {"requests": [{"message", "response", "variableData", "isCanceled",
+    "timestamp"}...]}. Sessions record no model name - only modelMessageId
+    GUIDs - so model is None."""
+    msgs = []
+    for r in sorted(obj.get("requests") or [], key=lambda r: r.get("timestamp") or 0):
+        if r.get("isCanceled"):
+            continue
+        parts = [((r.get("message") or {}).get("text") or "").strip(), *_copilot_context(r)]
+        if any(parts):
+            msgs.append(_msg("user", "\n".join(p for p in parts if p)))
+        reply, calls = _copilot_reply(r)
+        if reply or calls:
+            msgs.append(_msg("assistant", reply, toolCalls=calls))
+    return msgs, None
+
+
 def from_continue(obj):
     msgs, model, think = [], obj.get("chatModelTitle"), ""
     for item in obj.get("history", []):
@@ -2160,6 +2213,8 @@ def _detect(raw: str):
         raise ValueError("not JSON or JSONL")
     if isinstance(obj, dict) and isinstance(obj.get("history"), list):
         return ("continue",) + _swap(from_continue(obj))
+    if isinstance(obj, dict) and isinstance(obj.get("requests"), list):
+        return ("copilot-chat",) + _swap(from_copilot_chat(obj))
     if isinstance(obj, dict) and isinstance(obj.get("messages"), list):
         if any(m.get("type") in ("gemini", "model") for m in obj["messages"] if isinstance(m, dict)):
             return ("gemini-cli",) + _swap(from_gemini(obj))
@@ -3003,6 +3058,9 @@ SOURCES = {
     "pi": [f"{HOME}/.pi/agent/sessions/**/*.jsonl"],
     "factory-droid": [f"{HOME}/.factory/sessions/**/*.jsonl"],
     "copilot-cli": [f"{HOME}/.copilot/session-state/**/*.jsonl"],
+    "copilot-chat": [f"{base}/{app}/User/workspaceStorage/*/chatSessions/*.json"
+                     for base in (f"{HOME}/.config", f"{HOME}/Library/Application Support", os.environ.get("APPDATA", "/nonexistent"))
+                     for app in ("Code", "Code - Insiders", "VSCodium")],
     "gemini-cli-log": [f"{HOME}/.gemini/tmp/*/chats/*.jsonl"],
     "continue": [f"{HOME}/.continue/sessions/*.json"],
     "cline": [f"{HOME}/.cline/data/tasks/*/api_conversation_history.json"] + [
