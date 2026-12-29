@@ -84,6 +84,10 @@ class Redactor {
     return this.applyRules(text);
   }
   applyValues(text, vals) {
+    // A number in the JSON itself, like a token count in the header, isn't text anybody wrote:
+    // a value that could be one is only replaced inside strings, or the file stops being JSON.
+    let json = null;
+    const isJson = () => json ??= text.split("\n").every((l) => { try { return !l.trim() || (JSON.parse(l), true); } catch { return false; } });
     vals = [...new Map(vals.map((v) => [v[0].trim(), v])).values()].sort((a, b) => b[0].length - a[0].length);
     for (const [raw, label] of vals) {
       const v = raw.trim();
@@ -93,10 +97,12 @@ class Redactor {
       // whole words only, so "Ann" doesn't turn "Annotate" into "[PERSON_1]otate". In JSON a new
       // line is written \n: a word right after one starts a line, though an n comes before it.
       const rx = new RegExp("(?:(?<![A-Za-z0-9_])|(?<=\\\\[nrt]))(?:" + quote(written) + (written === v ? "" : "|" + quote(v)) + ")(?![A-Za-z0-9_])", "g");
-      const n = (text.match(rx) || []).length;
+      const each = /^(?:[-+.\deE]+|true|false|null)$/.test(v) && isJson() ? (fn) => text.replace(/"(?:[^"\\]|\\.)*"/g, fn) : (fn) => fn(text);
+      let n = 0;
+      each((s) => { n += (s.match(rx) || []).length; return s; });
       if (!n) continue;
       const ph = this.ph(v, label, "pii", n);
-      text = text.replace(rx, () => ph);
+      text = each((s) => s.replace(rx, () => ph));
     }
     return text;
   }

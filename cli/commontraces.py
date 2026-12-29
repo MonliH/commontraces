@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime
 import glob
 import hashlib
 import http.client
@@ -327,7 +328,7 @@ def _is_blob(k: str, v: str, o: dict) -> bool:
 
 # A trace's own structure. A model that looks for names reads none of it and may replace
 # none of it: "user" is a role, not a person, and a tool call's id has to stay its id.
-_STRUCTURE = {"harness", "id", "model", "toolCallId"}
+_STRUCTURE = {"harness", "harness_version", "id", "model", "toolCallId"}
 _FIXED = {"type", "role", "attachments"}  # never text: replacing "user" must not unmake a role
 _JSON_STYLES = ({"ensure_ascii": False}, {"ensure_ascii": False, "separators": (",", ":")}, {}, {"separators": (",", ":")})
 
@@ -1560,7 +1561,8 @@ def drop_pictures(text: str, numbers: set | None = None, why: str = "taken out b
             a.pop("data", None)
             a["left_out"] = why
     msgs = finish(msgs)
-    return to_sts(harness, model, msgs, str(head.get("name") or "") if isinstance(head, dict) else ""), msgs
+    name = str(head.get("name") or "") if isinstance(head, dict) else ""
+    return to_sts(harness, model, msgs, name, session_facts(text, harness)), msgs
 
 
 def without_pictures(msgs: list[dict]) -> list[dict]:
@@ -2173,12 +2175,177 @@ def _detect(raw: str):
     raise ValueError("unrecognised trace format")
 
 
-def to_sts(harness: str, model: str | None, msgs: list[dict], name: str = "") -> str:
+# What a session used, kept in the trace's header: tokens, how long it took, and the agent's
+# version. A field that the agent's log doesn't settle is left out, never written as 0.
+USAGE = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens")
+_VERSION = re.compile(r"\d+(?:\.\d+){1,3}(?:[-+][0-9A-Za-z.+-]{1,40})?")
+
+
+def _usage(counts) -> dict | None:
+    """The four counts by name, or None if one isn't a plain count."""
+    counts = list(counts)
+    if len(counts) != len(USAGE) or not all(type(n) is int and 0 <= n < 10 ** 12 for n in counts):
+        return None
+    return dict(zip(USAGE, counts))
+
+
+def _add_up(usages: list) -> dict | None:
+    """Several usages as one, or None if any is missing: part of a total isn't the total."""
+    return None if None in usages else _usage(sum(u[k] for u in usages) for k in USAGE)
+
+
+def _facts(version=None, usage=None, subagents=None, duration=None) -> dict:
+    """The header's fields, with what isn't known, or isn't what it should be, left out."""
+    out = {}
+    if isinstance(version, str) and _VERSION.fullmatch(version):
+        out["harness_version"] = version
+    if usage:
+        out["usage"] = usage
+    if subagents:
+        out["subagents"] = subagents
+    if type(duration) is int and 0 <= duration < 10 ** 12:
+        out["duration_ms"] = duration
+    return out
+
+
+def _elapsed(rows) -> int | None:
+    """Milliseconds from the first of these rows to the last, waiting for the person included."""
+    at = []
+    for r in rows:
+        try:
+            at.append(datetime.datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp())
+        except (KeyError, AttributeError, TypeError, ValueError, OverflowError):
+            continue
+    return round((max(at) - min(at)) * 1000) if len(at) > 1 else None
+
+
+def _claude_code_usage(rows) -> dict | None:
+    """Claude Code writes a reply as one row per content block, each with the whole reply's
+    usage, so a reply counts once: by its id, with the most any of its rows says."""
+    replies = {}
+    for i, r in enumerate(rows):
+        m = r.get("message")
+        if r.get("type") != "assistant" or not isinstance(m, dict) or m.get("model") == "<synthetic>":
+            continue  # "<synthetic>": the harness wrote it, without a call
+        u = m.get("usage") if isinstance(m.get("usage"), dict) else {}
+        one = _usage(u.get(k) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"))
+        key = m["id"] if isinstance(m.get("id"), str) else i
+        had = replies.get(key, one)
+        replies[key] = {k: max(had[k], one[k]) for k in USAGE} if had and one else None
+    return _add_up(list(replies.values())) if replies else None
+
+
+def _claude_code_forked(rows) -> bool:
+    """Whether a session starts with a copy of another one's rows, usage and all. /branch marks
+    each copied row; --fork-session leaves the rows as they were and says so in one of its own."""
+    return any("forkedFrom" in r or r.get("type") == "derived-from" and isinstance(r.get("sessions"), list)
+               and any(isinstance(s, dict) and s.get("via") == "fork" for s in r["sessions"]) for r in rows)
+
+
+def _claude_code_started(rows) -> set | None:
+    """The ids of the sub-agents these rows started, by whichever tool: a skill can run in one
+    too. None if the rows don't settle it."""
+    calls, started = {}, set()
+    for r in rows:
+        m, said = r.get("message"), r.get("toolUseResult")
+        agent = said.get("agentId") if isinstance(said, dict) else None
+        if isinstance(agent, str):
+            started.add(agent)
+        for b in m.get("content") if isinstance(m, dict) and isinstance(m.get("content"), list) else []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use" and b.get("name") in ("Agent", "Task", "Skill"):
+                calls[str(b.get("id"))] = b["name"]
+            elif b.get("type") == "tool_result":
+                # A call that failed has only text here, and started nothing.
+                name = calls.pop(str(b.get("tool_use_id")), None)
+                if name in ("Agent", "Task") and isinstance(said, dict) and not isinstance(agent, str):
+                    return None
+    return None if calls else started
+
+
+def _claude_code_subagents(rows, path: str) -> dict | None:
+    """How many sub-agents a session started, theirs included, and what they used together.
+    Each has a log of its own beside the session's. None if one that was started has no log
+    there."""
+    if not path.endswith(".jsonl"):
+        return None
+    logs = {os.path.basename(p)[len("agent-"):-len(".jsonl")]: p
+            for p in glob.glob(glob.escape(path[:-len(".jsonl")]) + "/subagents/**/agent-*.jsonl", recursive=True)}
+    usages, started = [], [_claude_code_started(rows)]
+    for p in logs.values():
+        try:
+            with open(p, encoding="utf-8", errors="replace") as f:
+                theirs = [r for r in _lines(f.read(), lenient=True) or [] if isinstance(r, dict)]
+        except OSError:
+            return None
+        usages.append(_claude_code_usage(theirs))
+        started.append(_claude_code_started(theirs))
+    if None in started or not set().union(*started) <= set(logs):
+        return None
+    usage = _add_up(usages)
+    return {"count": len(logs), **({"usage": usage} if logs and usage else {})}
+
+
+def _codex_facts(rows) -> dict:
+    """Codex keeps a running total. Its input count has the cached tokens in it, and they're
+    taken out here so the four counts don't overlap. A forked session goes on from the total
+    of the one it came from, so what it used itself isn't known. Nor is what its sub-agents
+    used: their logs are separate, and nothing here says where."""
+    first = next((r["payload"] for r in rows if r.get("type") == "session_meta" and isinstance(r.get("payload"), dict)), {})
+    if first.get("forked_from_id"):
+        return _facts(first.get("cli_version"))
+    last, fell = None, False
+    for r in rows:
+        p = r.get("payload")
+        info = p.get("info") if isinstance(p, dict) and p.get("type") == "token_count" else None
+        u = info.get("total_token_usage") if isinstance(info, dict) else None
+        if isinstance(u, dict):
+            now = _usage((u.get("input_tokens"), u.get("cached_input_tokens", 0), u.get("cache_write_input_tokens", 0), u.get("output_tokens")))
+            fell = fell or not now or bool(last and any(now[k] < last[k] for k in USAGE))
+            last = now
+    if last and not fell:
+        last = _usage((last["input_tokens"] - last["cache_read_tokens"] - last["cache_write_tokens"], *list(last.values())[1:]))
+    return _facts(first.get("cli_version"), None if fell else last, None, _elapsed(r for r in rows if r.get("type") == "response_item"))
+
+
+def session_facts(raw: str, harness: str | None, path: str = "") -> dict:
+    """What a session used, for its header: harness_version, usage (this session's own calls,
+    never its sub-agents'), subagents and duration_ms, each only where the log settles it.
+    A trace that's already in the shared format keeps what its header says. path is where the
+    log is on this machine: sub-agents' logs are looked for beside it."""
+    rows = _lines(raw, lenient=True)
+    if not rows or not all(isinstance(r, dict) for r in rows):
+        return {}
+    head = rows[0]
+    if head.get("type") == "session":
+        read = lambda u: _usage(u.get(k) for k in USAGE) if isinstance(u, dict) else None
+        sub = head.get("subagents") if isinstance(head.get("subagents"), dict) else {}
+        n = sub.get("count")
+        sub = {"count": n, **({"usage": read(sub["usage"])} if read(sub.get("usage")) else {})} if type(n) is int and 0 <= n < 10 ** 6 else None
+        return _facts(head.get("harness_version"), read(head.get("usage")), sub, head.get("duration_ms"))
+    if harness == "codex":
+        return _codex_facts(rows)
+    if harness == "claude-code":
+        said = [r for r in rows if r.get("type") in ("user", "assistant") and not r.get("isMeta")]
+        version = next((r["version"] for r in reversed(said) if r.get("version")), None)
+        if _claude_code_forked(rows):
+            return _facts(version)
+        own = [r for r in said if not r.get("isSidechain")]
+        if own and len(own) < len(said):  # older versions kept the sub-agents' rows in here too
+            return _facts(version, _claude_code_usage(own), None, _elapsed(own))
+        return _facts(version, _claude_code_usage(said), _claude_code_subagents(said, path), _elapsed(said))
+    return {}
+
+
+def to_sts(harness: str, model: str | None, msgs: list[dict], name: str = "", facts: dict | None = None) -> str:
+    """facts: what the session used, from session_facts."""
     head = {"type": "session", "harness": harness, "id": _secrets.token_hex(8)}
     if name:
         head["name"] = name
     if model:
         head["model"] = model
+    head.update(facts or {})
     lines = [json.dumps(head, ensure_ascii=False)]
     lines += [json.dumps({"type": "message", "message": m}, ensure_ascii=False) for m in msgs]
     return "\n".join(lines) + "\n"
@@ -3065,15 +3232,17 @@ def _is_sqlite(path: str) -> bool:
 
 def prep(path: str, use_model: bool | None = None, images: bool | None = None) -> tuple[str, Redactor, str]:
     images = KEEP_IMAGES if images is None else images
+    facts = {}
     if _is_sqlite(path):
         harness, model, msgs, _title = from_sqlite(path, images)
     else:
         with open(path, encoding="utf-8", errors="replace") as f:
             raw = f.read()
         harness, model, msgs = detect_and_convert(raw, images)
+        facts = session_facts(raw, harness, path)
     if not msgs:
         raise SystemExit(f"{path}: no messages found")
-    sts = to_sts(harness, model, msgs)  # convert first: drops cwd, ids, metadata
+    sts = to_sts(harness, model, msgs, facts=facts)  # convert first: drops cwd, ids, metadata
     red = Redactor()
     out = red.apply_structured(sts)
     out, red.gitleaks = gitleaks_step(red, out)  # secrets the rules have no pattern for

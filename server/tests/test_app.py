@@ -107,6 +107,15 @@ def test_no_daily_cap_and_token():
     r = anon.post("/api/draft", json={"title": "via cli", "content": sts}, headers={"Authorization": f"Bearer {tok}"})
     assert r.status_code == 200, r.text
 
+def test_what_a_session_used_stays_in_its_header():
+    c, cc = client("usage")
+    facts = {"harness_version": "2.1.0", "usage": dict(zip(ct.USAGE, (1, 2, 3, 4))), "subagents": {"count": 0}, "duration_ms": 5000}
+    msgs = [{"role": "user", "content": "count what this used"}, {"role": "assistant", "content": "ok"}]
+    head, rest = ct.to_sts("claude-code", "m", msgs, facts={**facts, "cwd": "/srv/work"}).split("\n", 1)
+    iid = c.post("/api/draft", json={"title": "usage", "content": head + "\n" + rest}, headers={"X-CSRF": cc}).json()["id"]
+    kept = json.loads(c.get(f"/item/{iid}.jsonl").text.split("\n")[0])
+    assert facts.items() <= kept.items() and "cwd" not in kept
+
 def test_public_bucket(monkeypatch):
     monkeypatch.setattr(A, "PUBLIC_URL", "https://files.example.org")
     d, cd = client("dana")
