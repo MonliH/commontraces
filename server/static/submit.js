@@ -35,7 +35,10 @@ const CHECKS = {
 };
 
 class Redactor {
-  constructor() { this.map = new Map(); this.counts = {}; this.found = {}; this.seen = new Map(); }
+  constructor(emailCheck = null) {
+    this.map = new Map(); this.counts = {}; this.found = {}; this.seen = new Map();
+    this.emailCheck = emailCheck; this.emailHints = [];
+  }
   ph(value, label, kind = "pii", times = 1) {
     if (!this.map.has(value)) { this.counts[label] = (this.counts[label] || 0) + 1; this.map.set(value, `[${label}_${this.counts[label]}]`); }
     this.found[label] = (this.found[label] || 0) + times;
@@ -68,7 +71,17 @@ class Redactor {
     }
     spans.sort((x, y) => x[0] - y[0] || (y[1] - y[0]) - (x[1] - x[0]));
     let out = "", pos = 0;
-    for (const [s, e, v, r] of spans) { if (s < pos) continue; out += text.slice(pos, s) + this.ph(v, r.label, r.kind); pos = e; }
+    for (const [s, e, v, r] of spans) {
+      if (s < pos) continue;
+      const ph = this.ph(v, r.label, r.kind);
+      out += text.slice(pos, s) + ph;
+      pos = e;
+      // JS indexes UTF-16 units. The classifier trims to 512 code points on each side.
+      if (r.id === "email" && this.emailCheck && this.emailHints.length < 20 &&
+          this.emailCheck(text.slice(Math.max(0, s - 1024), s), text.slice(e, e + 1024))) {
+        this.emailHints.push(ph + " occurrence " + this.seen.get(v).times);
+      }
+    }
     return out + text.slice(pos);
   }
   // JSON and JSONL are redacted string by string, after decoding escapes: on the raw
@@ -322,7 +335,17 @@ $("redact").addEventListener("click", async () => {
   $("redact").disabled = true;
   try {
     rules = rules || await (await fetch("/rules.json")).json();
-    const r = new Redactor();
+    const option = $("email-hints");
+    let emailCheck = null;
+    if (option?.checked) {
+      try {
+        const { emailReviewer } = await import(option.dataset.src);
+        emailCheck = emailReviewer(JSON.parse(option.dataset.model));
+      } catch {
+        // A missing optional module must not stop redaction.
+      }
+    }
+    const r = new Redactor(emailCheck);
     const [body, held] = holdPictures(text);
     pictures = held;
     let out = r.applyStructured(body);
@@ -333,6 +356,11 @@ $("redact").addEventListener("click", async () => {
     const parts = Object.entries(r.found).map(([k, n]) => `${k.toLowerCase()} ${n}`);
     $("summary").textContent = (parts.length ? `Replaced: ${parts.join(", ")}.` : "No matches. Read it anyway: names and private details can still be in there.")
       + (held.length ? ` It has ${held.length} picture${held.length === 1 ? "" : "s"}, and nothing reads a picture for you: look at ${held.length === 1 ? "it" : "each one"} on the draft's page before you publish.` : "");
+    if (option?.checked && !emailCheck) $("summary").textContent += " Email hints were unavailable.";
+    if (r.emailHints.length) {
+      $("summary").textContent += " Possible code among email matches (up to 20 shown): " +
+        r.emailHints.join(", ") + ". All remain masked.";
+    }
     const lines = r.replaced();
     $("replaced").hidden = !lines.length; $("replaced").open = false; $("replaced-list").textContent = lines.join("\n");
     $("out").value = out; $("review").hidden = false;

@@ -232,6 +232,10 @@ def test_contribute_page_has_the_steps_then_the_upload_form():
     assert ("<p>You can also upload online. Pick a session file or paste one in. We clean it on your computer first. "
             "Nothing is sent until you save a draft, and the draft stays private until you publish it.</p>") in rest
     assert 'id="file"' in rest and 'id="paste"' in rest and "/static/submit.js" in rest
+    option = re.search(r'<input type="checkbox" id="email-hints"[^>]*>', rest).group()
+    assert "checked" not in option
+    assert json.loads(re.search(r"data-model='([^']+)'", option).group(1)) == ct.EMAIL_CONTEXT
+    assert a.get(re.search(r'data-src="([^"]+)"', option).group(1)).status_code == 200
     assert "Disallow: /contribute\n" in anon.get("/robots.txt").text
     # the page runs the cli's own privacy model, at the version the cli names, and says how big it is
     m = ct.KNOWN_MODELS[ct.DEFAULT_MODEL]
@@ -1464,6 +1468,31 @@ def test_the_upload_page_knows_the_same_generic_usernames_as_the_cli():
     js = (A.ROOT / "static" / "submit.js").read_text()
     listed = re.search(r"const GENERIC_USERS = new Set\(\[(.*?)\]\);", js, re.S).group(1)
     assert set(re.findall(r'"([^"]+)"', listed)) == set(ct.GENERIC_USERS)
+
+
+def test_browser_email_hints_agree_with_cli():
+    import shutil, subprocess, pytest
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to run the browser scorer")
+    contexts = [
+        ("result=-(", "(v@obj.matrix_world)[1])"), ("", ""), ('email = "', '"'),
+        ("mailto:", "?subject=hello"), ("MAILTO=", ""), ("user.email=", ""),
+        ("import numpy as np\r\n" + "x = f(a)\n" * 8 + "out = ", "(x.T)"),
+        ("x" * 520 + "\nresult=-(", "(v@obj.matrix_world)[1])\n" + "x" * 520),
+        ("函式 🌿 " * 130 + "\naxis = ", "(v)"),
+    ]
+    source = (A.ROOT / "static" / "email-context.js").read_text(encoding="utf-8")
+    script = """
+        import fs from 'node:fs';
+        const {source, model, contexts} = JSON.parse(fs.readFileSync(0, 'utf8'));
+        const url = 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
+        const check = (await import(url)).emailReviewer(model);
+        console.log(JSON.stringify(contexts.map(([left, right]) => check(left, right))));
+    """
+    data = json.dumps(dict(source=source, model=ct.EMAIL_CONTEXT, contexts=contexts))
+    result = subprocess.check_output([node, "--input-type=module", "-e", script], input=data.encode())
+    assert json.loads(result) == [ct.email_looks_like_code(*pair) for pair in contexts]
 
 
 def test_a_profile_is_public_only_when_its_owner_says_so():
