@@ -102,6 +102,8 @@ Cleaning has three passes, and all of them run on your computer.
 
 **The privacy model.** We trained [jonathanli/commontraces-redactor](https://huggingface.co/jonathanli/commontraces-redactor) for coding-agent traces. It reads the session after the rules and replaces personal details it's sure of, such as names and addresses. The installer sets it up by default (to skip it, use `curl -fsSL https://commontraces.org/install.sh | sh -s -- --no-model`, or on Windows `& ([scriptblock]::Create((irm https://commontraces.org/install.ps1))) -NoModel`). If you installed with `uv tool install` or `pip`, the cli installs it before your first upload. It takes about 300 MB of disk, and you can run `commontraces model install` at any time. It runs on a CPU. A 1 MB session took about 14 seconds on 4 cores of our test machine. The cli fetches one fixed version of the model, so a change to its repository doesn't change what runs on your machine. Without the model you get the rules alone, and the cli says so. `commontraces model use <hugging face repo or folder>` swaps in another token-classification model, saved for torch or as ONNX.
 
+**Reviewing possible code.** An expression like `x@np.array(v)` can look like an email address. Run `commontraces check 3 --email-hints` or `commontraces prep 3 --email-hints`, or turn on email hints on the upload page. The [local classifier](eval/email-context.md) points out up to 20 occurrences worth checking. Every matched address stays masked.
+
 **What it writes.** `commontraces prep 3` leaves these side by side:
 
 - `name.cleaned.jsonl`, the cleaned session. This is what gets uploaded.

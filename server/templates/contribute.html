@@ -12,6 +12,8 @@
 
 <p><input type="file" id="file" accept=".jsonl,.json,.txt,.md,.log,.diff,.patch"></p>
 <p><textarea id="paste" rows="4" placeholder="or paste here"></textarea></p>
+<p><label><input type="checkbox" id="email-hints" data-src="/static/email-context.js?v={{ v }}"
+  data-model='{{ email_context|tojson }}'> Flag possible code among masked emails on this device. All matches stay masked.</label></p>
 <p><label><input type="checkbox" id="use-model"> Also look for names and addresses with a model that runs in your browser (a {{ model.mb }} MB download the first time, slow on long traces)</label></p>
 <p><button id="redact">Redact on this device</button> <span id="status" class="dim"></span></p>
 

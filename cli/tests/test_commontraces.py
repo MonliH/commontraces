@@ -32,6 +32,44 @@ def test_pii():
     assert "/Users/[USER_1]/code" in out
     assert "127.0.0.1" in out and "1.2.3.4" in out and "test@example.com" in out and "/home/ubuntu/x" in out
 
+def test_email_rejects_empty_atoms_and_bad_domain_labels():
+    for text in ("a.@np.com", "a@.np.com", "a@np..com", "axis=a@-np.array(x)",
+                 "a@np-.com", "a@np.-dev.com", "a@np.x-.com"):
+        assert ct.Redactor().apply_rules(text) == text
+
+def test_email_keeps_redacting_addresses_next_to_punctuation():
+    r = ct.Redactor()
+    assert r.apply_rules("a..b@np.com") == "a..[EMAIL_1]"
+    assert r.apply_rules("...b@np.com.") == "...[EMAIL_1]."
+    assert r.apply_rules("<a.b+tag@my--team.dev.io>") == "<[EMAIL_2]>"
+    assert r.apply_rules("a@np.array(x)") == "[EMAIL_3](x)"
+    assert r.apply_rules("...+tag@np.com") == "...[EMAIL_4]"
+    assert r.apply_rules("a@np.dev-.com") == "[EMAIL_5]-.com"
+
+def test_email_hints_are_per_occurrence_and_never_change_a_mask(monkeypatch):
+    text = json.dumps(['email = "x@np.array"', 'result=-(x@np.array(v@obj.matrix_world)[1])'])
+    hints = []
+    r = ct.Redactor(email_hints=hints)
+    masked = r.apply_structured(text)
+    assert hints == [{"placeholder": "[EMAIL_1]", "occurrence": 2}]
+    assert "x@np.array" not in masked and masked.count("[EMAIL_1]") == 2
+    monkeypatch.setattr(ct, "email_looks_like_code", lambda *args: 1 / 0)
+    plain = ct.Redactor()
+    assert plain.apply_structured(text) == masked
+    assert plain.replaced() == r.replaced()
+
+def test_email_hints_do_not_flag_bare_addresses_or_contact_fields():
+    for prefix in ("", "mailto:", "MAILTO=", "git -c user.email="):
+        assert not ct.email_looks_like_code(prefix, "")
+    assert not ct.email_looks_like_code("import numpy as np\n", "\nprint(x)")
+
+def test_email_hint_limit_does_not_limit_redaction():
+    hints = []
+    r = ct.Redactor(email_hints=hints)
+    text = json.dumps(["result=-(x@np.array(v@obj.matrix_world)[1])"] * 24)
+    assert r.apply_structured(text).count("[EMAIL_1]") == 24
+    assert [x["occurrence"] for x in hints] == list(range(1, 21))
+
 def test_card_luhn():
     out = ct.Redactor().apply_rules("card 4111 1111 1111 1111 and id 1234567890123")
     assert "4111" not in out and "1234567890123" in out

@@ -32,6 +32,29 @@ def repo(tmp_path, url, license=False, name="proj"):
     return str(d)
 
 
+def test_email_hints_are_local_and_opt_in(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    f = tmp_path / "session.jsonl"
+    f.write_text(raw("result=-(x@np.array(v@obj.matrix_world)[1])"))
+    for cmd in ("check", "prep"):
+        args = [cmd, str(f)] + (["--no-model"] if cmd == "prep" else [])
+        assert ct.main(args + ["--json"]) == 0
+        plain = json.loads(capsys.readouterr().out)
+        assert "email_hints" not in plain
+        if cmd == "prep":
+            with open(plain["path"], "rb") as stream:
+                cleaned = stream.readlines()[1:]  # the session header has a fresh random id on each run
+        assert ct.main(args + ["--email-hints", "--json"]) == 0
+        review = json.loads(capsys.readouterr().out)
+        assert review["email_hints"] == [{"placeholder": "[EMAIL_1]", "occurrence": 1}]
+        assert "x@np.array" not in json.dumps(review)
+        if cmd == "prep":
+            with open(review["path"], "rb") as stream:
+                assert stream.readlines()[1:] == cleaned
+            with open(review["review"], encoding="utf-8") as stream:
+                assert "email_hints" not in json.load(stream)
+
+
 def test_folders(tmp_path, monkeypatch):
     monkeypatch.setattr(ct, "HOME", "/home/jane")
     assert ct.folder_matches("/home/jane/work/acme/api", "/home/jane/work")

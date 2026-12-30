@@ -965,7 +965,7 @@ def contribute_page(request: Request):
     with db() as c:
         if not current_user(request, c):
             return RedirectResponse("/login?next=/contribute", 303)
-        return render(request, "contribute.html", c, model=browser_model())
+        return render(request, "contribute.html", c, model=browser_model(), email_context=ct.EMAIL_CONTEXT)
 
 
 def browser_model() -> dict:

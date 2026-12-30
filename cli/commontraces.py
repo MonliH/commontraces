@@ -98,7 +98,11 @@ RULES = [
      "pattern": r"<meta[^>]{0,80}name=\\?[\"']?[A-Za-z_\-]{0,30}(?:token|csrf)[A-Za-z_\-]{0,30}\\?[\"']?[^>]{0,40}content=\\?[\"']([^\"'\\]{12,})"},
     # personal information
     {"id": "email", "kind": "pii", "label": "EMAIL", "check": "not_example",
-     "pattern": r"\b[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]{1,190}\.[A-Za-z]{2,24}\b"},
+     # Match nonempty atoms and keep hyphens inside domain labels (RFC 5321, 4.1.2).
+     # Allow a fresh match after a dot so an ellipsis can't hide an address.
+     "pattern": r"(?:\b|(?<=\.))[A-Za-z0-9_%+-](?:[A-Za-z0-9_%+-]|\.(?=[A-Za-z0-9_%+-])){0,63}@"
+                r"(?=[A-Za-z0-9])(?:[A-Za-z0-9]|-(?=[A-Za-z0-9-])|\.(?=[A-Za-z0-9])){1,190}"
+                r"\.[A-Za-z]{2,24}\b"},
     {"id": "phone", "kind": "pii", "label": "PHONE",
      "pattern": r"(?<![\w.\-/])(?:\+\d{1,3}[ .\-]?)?\(?\d{3}\)?[ .\-]\d{3}[ .\-]\d{4}(?![\w.\-/])"},
     {"id": "ssn", "kind": "pii", "label": "ID_NUMBER",
@@ -189,10 +193,148 @@ def find(text: str, kinds=("secret", "pii")):
             yield m.start(g), m.end(g), v, rule
 
 
+# Optional review hints for emails. The CLI ships as one file; the contribute
+# page gets the very same vocabulary, weights and cutoff. See eval/email-context.md.
+EMAIL_CONTEXT = {
+    "terms": ("email mail mailto author authored by from to cc bcc user contact address owner committer signed "
+              "sender recipient noreply reply support git remote clone add ssh push origin fetch pull co config "
+              "return let in if assert def lambda import print np list head array data frame matrix model test id "
+              "name phone").split(),
+    "cutoff": 753,  # ceil((log(99) - bias) / scale), i.e. a score of at least 0.99
+    "weights": (
+        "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"
+    ),
+}
+_EMAIL_WEIGHTS = memoryview(base64.b64decode(EMAIL_CONTEXT["weights"])).cast("b")
+_EMAIL_TERMS = {word: chr(128 + i) for i, word in enumerate(EMAIL_CONTEXT["terms"])}
+_EMAIL_TOKENS = re.compile(r"[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[ \t]+|[^\x00-\x7f]+|.")
+
+
+def _email_shape(line: str) -> str:
+    """Keep punctuation and a fixed vocabulary. Collapse other identifiers and digits."""
+    out = []
+    for m in _EMAIL_TOKENS.finditer(line):
+        t = m[0]
+        if ord(t[0]) > 127:
+            out.append("~")
+        elif t[0].isalpha() or t[0] == "_":
+            out.append(_EMAIL_TERMS.get(t.lower(), "w"))
+        elif t[0].isdigit():
+            out.append("0")
+        else:
+            out.append(" " if t[0] in " \t" else t)
+    return "".join(out)
+
+
+def email_looks_like_code(left: str, right: str) -> bool:
+    """Score only the context of one match, never the match itself or the whole session."""
+    left, right = left[-512:], right[:512]
+    before = re.split(r"[\r\n]", left[-64:])
+    after = re.split(r"[\r\n]", right[:64])
+    a, b = _email_shape(before[-1])[-16:], _email_shape(after[0])[:16]
+    v = _EMAIL_TERMS
+    if not (a + b).strip(" \t") or a.endswith((v["mailto"] + ":", v["mailto"] + "=", v["user"] + "." + v["email"] + "=")):
+        return False
+
+    active = set()
+
+    def add(s):
+        h = 2166136261
+        for c in s:
+            h = ((h ^ ord(c)) * 16777619) & 0xffffffff
+        active.add(h & 4095)
+
+    # Local 1-3 grams, prefixes at the match boundary and pairs across it.
+    prev = _email_shape(before[-2])[-10:] if len(before) > 1 else ""
+    nxt = _email_shape(after[1])[:10] if len(after) > 1 else ""
+    for role, t in (("L", a[::-1]), ("R", b), ("P", prev[::-1]), ("N", nxt)):
+        for i in range(len(t)):
+            prefix = role + ("0" if i == 0 else "1" if i < 5 else "2")
+            for n in range(1, min(3, len(t) - i) + 1):
+                add(prefix + t[i:i + n])
+        if role in "LR":
+            for n in range(1, min(len(t), 6) + 1):
+                add("^" + role + t[:n])
+    for n in (1, 2, 3):
+        add("B" + a[-n:] + "\0" + b[:n])
+
+    # Wider context groups the remaining grams by side, line and distance.
+    prior = re.split(r"\r\n?|\n", left)[-9:][::-1]
+    following = re.split(r"\r\n?|\n", right)[:9]
+    for side, lines in (("l", prior), ("r", following)):
+        for d, line in enumerate(lines):
+            t = _email_shape(line)
+            if side == "l":
+                t = t[::-1]
+            first = 16 if d == 0 else 10 if d == 1 else 0
+            for i in range(first, len(t)):
+                prefix = side + str(min(d, 5)) + ("a" if i < 16 else "b" if i < 32 else "c")
+                for n in range(1, min(i + 1, 3) + 1):
+                    add(prefix + t[i + 1 - n:i + 1])
+    return sum(_EMAIL_WEIGHTS[i] for i in active) >= EMAIL_CONTEXT["cutoff"]
+
+
 class Redactor:
     """Stable placeholders: the same value gets the same [LABEL_n] everywhere."""
 
-    def __init__(self):
+    def __init__(self, *, email_hints: list | None = None):
+        self.email_hints = email_hints
         self.map: dict[str, str] = {}
         self.counts: dict[str, int] = {}
         self.findings: list[dict] = []
@@ -222,7 +364,11 @@ class Redactor:
             if start < pos:  # overlaps an earlier, longer match
                 continue
             out.append(text[pos:start])
-            out.append(self.placeholder(value, rule["label"], rule["kind"]))
+            ph = self.placeholder(value, rule["label"], rule["kind"])
+            out.append(ph)
+            if (rule["id"] == "email" and self.email_hints is not None and len(self.email_hints) < 20
+                    and email_looks_like_code(text[max(0, start - 512):start], text[end:end + 512])):
+                self.email_hints.append({"placeholder": ph, "occurrence": self.seen[value][1]})
             self.findings.append({"rule": rule["id"], "kind": rule["kind"], "label": rule["label"]})
             pos = end
         out.append(text[pos:])
@@ -3063,7 +3209,8 @@ def _is_sqlite(path: str) -> bool:
         return False
 
 
-def prep(path: str, use_model: bool | None = None, images: bool | None = None) -> tuple[str, Redactor, str]:
+def prep(path: str, use_model: bool | None = None, images: bool | None = None, *,
+         email_hints: list | None = None) -> tuple[str, Redactor, str]:
     images = KEEP_IMAGES if images is None else images
     if _is_sqlite(path):
         harness, model, msgs, _title = from_sqlite(path, images)
@@ -3074,14 +3221,14 @@ def prep(path: str, use_model: bool | None = None, images: bool | None = None) -
     if not msgs:
         raise SystemExit(f"{path}: no messages found")
     sts = to_sts(harness, model, msgs)  # convert first: drops cwd, ids, metadata
-    red = Redactor()
+    red = Redactor(email_hints=email_hints)
     out = red.apply_structured(sts)
     out, red.gitleaks = gitleaks_step(red, out)  # secrets the rules have no pattern for
     out, red.model = model_step(red, out, use_model)  # it doesn't read a picture's bytes (see PACKED)
     return out, red, harness
 
 
-CACHE_VERSION = 9  # bump when what is kept about a session changes, so cached entries are redone
+CACHE_VERSION = 10  # refresh cached first messages after changing the email rule
 
 
 # ---------------------------------------------------------------------------
@@ -3698,7 +3845,8 @@ def record_upload(res: dict) -> None:
         pass
 
 
-def prepare(target: str, use_model: bool | None = None, include_sub: bool = False, out: str | None = None) -> dict:
+def prepare(target: str, use_model: bool | None = None, include_sub: bool = False, out: str | None = None, *,
+            email_hints: list | None = None) -> dict:
     """Clean one session and write it to a file. A .cleaned.jsonl file is taken as it is,
     so edits you made to it are kept."""
     path = resolve(target, include_sub)
@@ -3719,7 +3867,7 @@ def prepare(target: str, use_model: bool | None = None, include_sub: bool = Fals
         # The folder it came from still counts after you've edited the file: an excluded one stays excluded.
         source, folder = (list(made.get(os.path.abspath(path)) or []) + [path, None])[:2]
     else:
-        text, red, harness = prep(path, use_model)
+        text, red, harness = prep(path, use_model, email_hints=email_hints)
         model, gl = red.model, red.gitleaks
         cleaned_by = model["name"] if model["ran"] else None
         source, folder = path, session_folder(path)
@@ -3762,12 +3910,19 @@ def prepare(target: str, use_model: bool | None = None, include_sub: bool = Fals
             "not_a_session": not_a_session(session_text(msgs))}
 
 
-def redacted_of(path: str) -> list[dict]:
+def redacted_of(path: str, *, email_hints: list | None = None) -> list[dict]:
     """What cleaning a session replaces, for showing to its owner. [] if it can't be read."""
     try:
-        return prep(path, False)[1].replaced()
+        return prep(path, False, email_hints=email_hints)[1].replaced()
     except (ValueError, OSError, sqlite3.Error, KeyError, TypeError, SystemExit):
         return []
+
+
+def print_email_hints(hints):
+    if hints:
+        print("Possible code among email matches (up to 20 shown). All remain masked.")
+        for h in hints:
+            print(f"  {h['placeholder']} occurrence {h['occurrence']}")
 
 
 def replaced_lines(items: list[dict]) -> list[str]:
@@ -5806,6 +5961,9 @@ def main(argv=None):
     p.add_argument("-o", "--out", help="where to write the cleaned file (default: the commontraces cache folder)")
     p.add_argument("--no-images", action="store_true", help="leave the session's pictures out")
     p.add_argument("--json", **J)
+    for command in (ck, p):
+        command.add_argument("--email-hints", action="store_true",
+                             help="use the built-in local classifier to flag possible code among masked emails")
     u = sub.add_parser("upload", help="clean sessions and upload them as private drafts, or publish them (--publish)")
     u.add_argument("targets", nargs="*", help="numbers from `list` (3, or 3-8 for a range), files, or .cleaned.jsonl "
                                               "files you edited; asks if left out")
@@ -6110,8 +6268,11 @@ def run(a, site: str) -> int:
         info = session_info(path, read=True, cache=load_cache())
         res = {"path": path, "folder": info.get("folder"), "allowed": folder_allowed(info.get("folder")),
                "first": info.get("first")}
-        red = redacted_of(path)
+        hints = [] if a.email_hints else None
+        red = redacted_of(path, email_hints=hints)
         if as_json:  # counts only: the values themselves stay out of an agent's context
+            if hints is not None:
+                res["email_hints"] = hints
             res["replaced"] = {}
             for x in red:
                 label = x["placeholder"].strip("[]").rsplit("_", 1)[0].lower()
@@ -6122,6 +6283,7 @@ def run(a, site: str) -> int:
         print("replaced with placeholders before it's uploaded:" + ("" if red else " nothing"))
         for line in replaced_lines(red):
             print("  " + line)
+        print_email_hints(hints)
         return 0
     if a.cmd == "redact":
         if not a.file.endswith(".cleaned.jsonl") or not os.path.exists(a.file):
@@ -6205,8 +6367,11 @@ def run(a, site: str) -> int:
                 print("Nothing uploaded from this machine yet.")
         return 0
     if a.cmd == "prep":
-        r = prepare(a.target, want_model(a), a.all, a.out)  # without -o it goes in the cache folder, not your repo
+        hints = [] if a.email_hints else None
+        r = prepare(a.target, want_model(a), a.all, a.out, email_hints=hints)
         if as_json:
+            if hints is not None:
+                r["email_hints"] = hints
             r.pop("text")
             r.pop("redacted")  # the original values stay out of an agent's context
             print(json.dumps(r, indent=1))
@@ -6215,6 +6380,7 @@ def run(a, site: str) -> int:
         print("replaced:", ", ".join(f"{k} {v}" for k, v in sorted(r["replaced"].items())) or "nothing")
         for line in replaced_lines(r["redacted"]):
             print("  " + line)
+        print_email_hints(hints)
         if r["secret_lines"]:
             print("still looks like a secret on lines:", r["secret_lines"])
         mo = r["model"]
